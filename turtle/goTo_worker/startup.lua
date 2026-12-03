@@ -44,6 +44,36 @@ local waitChestId = nil
 local waitChestPosition = nil
 local waitReported = false
 
+-- Loop detection: fail the task when the turtle keeps moving between already
+-- visited cells without reaching new ground.
+local visitedCells = {}
+local movesSinceNewCell = 0
+local lastCellKey = nil
+
+local function cellKey(p)
+    return string.format("%d,%d,%d", p.x, p.y, p.z)
+end
+
+local function resetNavigation()
+    visitedCells = {}
+    movesSinceNewCell = 0
+    lastCellKey = nil
+end
+
+local function trackPosition()
+    if not position then return end
+    local key = cellKey(position)
+    if key ~= lastCellKey then
+        lastCellKey = key
+        if not visitedCells[key] then
+            visitedCells[key] = true
+            movesSinceNewCell = 0
+        else
+            movesSinceNewCell = movesSinceNewCell + 1
+        end
+    end
+end
+
 local lastTelemetry = 0
 local lastChestAsk = 0
 local lastHello = 0
@@ -315,8 +345,15 @@ local function handleMessage(sender, message)
             statusText = "Assigned: " .. tostring(message.label)
             progress = 0
             stuckCounter = 0
+            resetNavigation()
             print("[task] goTo " .. target.x .. "," .. target.y .. "," .. target.z)
         end
+    elseif message.type == "CANCEL_TASK" then
+        task = nil
+        taskState = "idle"
+        statusText = "Cancelled"
+        progress = nil
+        print("[task] Cancelled")
     elseif message.type == "FUEL_ALLOW" then
         if message.ok and type(message.position) == "table" then
             refuel = {
@@ -330,6 +367,7 @@ local function handleMessage(sender, message)
             }
             taskState = "refueling"
             statusText = "Going to refuel"
+            resetNavigation()
             print("[fuel] Allowed at " .. message.position.x .. "," .. message.position.y .. "," .. message.position.z)
         else
             refuelDeniedAt = now()
@@ -354,6 +392,7 @@ local function handleMessage(sender, message)
         taskState = "refueling"
         statusText = "Retrying refuel"
         waitTarget = nil
+        resetNavigation()
         print("[fuel] Retrying refuel")
     end
 end
@@ -409,20 +448,21 @@ local function refuelStep()
         local moved = stepToward(target)
         if not moved then
             refuel.stuck = (refuel.stuck or 0) + 1
-            if refuel.stuck > 60 then
-                sendToServer({
-                    type = "REFUEL_RESULT",
-                    success = false,
-                    chestPosition = refuel.chestPosition,
-                    chestId = refuel.chestId,
-                    taken = 0
-                })
-                refuel = nil
-                taskState = "waiting"
-                statusText = "Cannot reach the chest"
-            end
         else
             refuel.stuck = 0
+        end
+
+        if refuel.stuck > 60 or movesSinceNewCell > 150 then
+            sendToServer({
+                type = "REFUEL_RESULT",
+                success = false,
+                chestPosition = refuel.chestPosition,
+                chestId = refuel.chestId,
+                taken = 0
+            })
+            refuel = nil
+            taskState = "waiting"
+            statusText = "Cannot reach the chest"
         end
 
         local dx = refuel.chestPosition.x - position.x
@@ -544,28 +584,30 @@ local function workStep()
 
         if not moved then
             stuckCounter = stuckCounter + 1
-            if stuckCounter > 40 then
-                statusText = "Stuck, giving up"
-                taskState = "idle"
-                local taskId = task.taskId
-                task = nil
-                print("[task] Stuck")
-                sendToServer({
-                    type = "TELEMETRY",
-                    role = role,
-                    taskId = taskId,
-                    taskState = "failed",
-                    progress = progress,
-                    statusText = "Stuck",
-                    position = position,
-                    positionSource = "gps",
-                    fuel = turtle.getFuelLevel(),
-                    fuelLimit = turtle.getFuelLimit(),
-                    canReturnHome = canReturnHome
-                })
-            end
         else
             stuckCounter = 0
+        end
+
+        if stuckCounter > 40 or movesSinceNewCell > 150 then
+            local reason = stuckCounter > 40 and "Stuck" or "Looped"
+            statusText = reason .. ", giving up"
+            taskState = "idle"
+            local taskId = task.taskId
+            task = nil
+            print("[task] " .. reason)
+            sendToServer({
+                type = "TELEMETRY",
+                role = role,
+                taskId = taskId,
+                taskState = "failed",
+                progress = progress,
+                statusText = reason,
+                position = position,
+                positionSource = "gps",
+                fuel = turtle.getFuelLevel(),
+                fuelLimit = turtle.getFuelLimit(),
+                canReturnHome = canReturnHome
+            })
         end
     elseif taskState == "refueling" then
         refuelStep()
@@ -629,6 +671,7 @@ while true do
     end
 
     workStep()
+    trackPosition()
 
     if now() - lastTelemetry > 5 then
         sendTelemetry()

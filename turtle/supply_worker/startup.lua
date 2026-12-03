@@ -48,6 +48,36 @@ local waitChestId = nil
 local waitChestPosition = nil
 local waitReported = false
 
+-- Loop detection: abort the job when the turtle keeps moving between already
+-- visited cells without reaching new ground.
+local visitedCells = {}
+local movesSinceNewCell = 0
+local lastCellKey = nil
+
+local function cellKey(p)
+    return string.format("%d,%d,%d", p.x, p.y, p.z)
+end
+
+local function resetNavigation()
+    visitedCells = {}
+    movesSinceNewCell = 0
+    lastCellKey = nil
+end
+
+local function trackPosition()
+    if not position then return end
+    local key = cellKey(position)
+    if key ~= lastCellKey then
+        lastCellKey = key
+        if not visitedCells[key] then
+            visitedCells[key] = true
+            movesSinceNewCell = 0
+        else
+            movesSinceNewCell = movesSinceNewCell + 1
+        end
+    end
+end
+
 local lastTelemetry = 0
 local lastChestAsk = 0
 local lastHello = 0
@@ -328,8 +358,16 @@ local function handleMessage(sender, message)
             taskState = "assigned"
             statusText = "Supply job: " .. tostring(job.item)
             progress = 0
+            resetNavigation()
             print("[job] supply " .. job.item .. " (" .. #data.moves .. " moves)")
         end
+    elseif message.type == "CANCEL_TASK" then
+        job = nil
+        jobPhase = "idle"
+        taskState = "idle"
+        statusText = "Cancelled"
+        progress = nil
+        print("[job] Cancelled")
     elseif message.type == "FUEL_ALLOW" then
         if message.ok and type(message.position) == "table" then
             refuel = {
@@ -343,6 +381,7 @@ local function handleMessage(sender, message)
             }
             taskState = "refueling"
             statusText = "Going to refuel"
+            resetNavigation()
         else
             refuelDeniedAt = now()
             taskState = job and "assigned" or "idle"
@@ -366,6 +405,7 @@ local function handleMessage(sender, message)
         taskState = "refueling"
         statusText = "Retrying refuel"
         waitTarget = nil
+        resetNavigation()
     end
 end
 
@@ -418,20 +458,21 @@ local function refuelStep()
         local moved = stepToward(target)
         if not moved then
             refuel.stuck = (refuel.stuck or 0) + 1
-            if refuel.stuck > 60 then
-                sendToServer({
-                    type = "REFUEL_RESULT",
-                    success = false,
-                    chestPosition = refuel.chestPosition,
-                    chestId = refuel.chestId,
-                    taken = 0
-                })
-                refuel = nil
-                taskState = "waiting"
-                statusText = "Cannot reach the chest"
-            end
         else
             refuel.stuck = 0
+        end
+
+        if refuel.stuck > 60 or movesSinceNewCell > 150 then
+            sendToServer({
+                type = "REFUEL_RESULT",
+                success = false,
+                chestPosition = refuel.chestPosition,
+                chestId = refuel.chestId,
+                taken = 0
+            })
+            refuel = nil
+            taskState = "waiting"
+            statusText = "Cannot reach the chest"
         end
 
         local dx = refuel.chestPosition.x - position.x
@@ -486,6 +527,26 @@ end
 -- Supply job state machine
 -- ---------------------------------------------------------------------------
 
+-- Abort the whole job and tell the hub it failed.
+local function abortJob(reason)
+    sendToServer({
+        type = "SUPPLY_RESULT",
+        taskId = job.taskId,
+        item = job.item,
+        taken = job.taken,
+        deposited = job.deposited,
+        fromPosition = job.lastFrom,
+        toPosition = job.lastTo,
+        failed = true,
+        reason = reason
+    })
+    statusText = "Supply failed: " .. reason
+    taskState = "idle"
+    job = nil
+    jobPhase = "idle"
+    print("[job] Failed: " .. reason)
+end
+
 local function jobStep()
     if not job then
         jobPhase = "idle"
@@ -536,13 +597,11 @@ local function jobStep()
         else
             if not stepToward(target) then
                 stuckCounter = stuckCounter + 1
-                if stuckCounter > 60 then
-                    -- Source unreachable: fail this move, keep the rest.
-                    job.moveIndex = job.moveIndex + 1
-                    stuckCounter = 0
-                end
             else
                 stuckCounter = 0
+            end
+            if stuckCounter > 60 or movesSinceNewCell > 150 then
+                abortJob(stuckCounter > 60 and "Stuck" or "Looped")
             end
         end
         local doneMoves = job.moveIndex - 1
@@ -567,15 +626,11 @@ local function jobStep()
         else
             if not stepToward(target) then
                 stuckCounter = stuckCounter + 1
-                if stuckCounter > 60 then
-                    -- Destination unreachable: drop this move.
-                    job.moveIndex = job.moveIndex + 1
-                    job.carry = 0
-                    jobPhase = "collect"
-                    stuckCounter = 0
-                end
             else
                 stuckCounter = 0
+            end
+            if stuckCounter > 60 or movesSinceNewCell > 150 then
+                abortJob(stuckCounter > 60 and "Stuck" or "Looped")
             end
         end
     end
@@ -659,6 +714,7 @@ while true do
     end
 
     workStep()
+    trackPosition()
 
     if now() - lastTelemetry > 5 then
         sendTelemetry()

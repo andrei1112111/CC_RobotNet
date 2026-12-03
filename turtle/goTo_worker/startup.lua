@@ -204,6 +204,21 @@ local function tryHorizontal(target)
 end
 
 local function stepToward(target)
+    local dx = target.x - position.x
+    local dz = target.z - position.z
+    local dy = target.y - position.y
+
+    -- 0) Vertically aligned with the target column: move straight up/down
+    --    only, never use the obstacle bypass climb here.
+    if dx == 0 and dz == 0 then
+        if dy < 0 then
+            if not turtle.detectDown() and moveDown() then return true end
+        elseif dy > 0 then
+            if not turtle.detectUp() and moveUp() then return true end
+        end
+        return false
+    end
+
     -- 1) Ground hugging: descend toward the target height when we are above
     --    it and not in the middle of a climb bypass.
     if not justClimbed and position.y > target.y then

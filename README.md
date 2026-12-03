@@ -43,3 +43,17 @@ The hub needs a modem and (recommended) a 3x3 advanced monitor wall.
 
 The scheduler takes workers off lower-priority work and reformats them when a
 more important task appears. Interrupted user tasks restart from the beginning.
+
+## Testing turtles without Minecraft
+
+The turtle worker logic has end-to-end tests in the
+[craftos-mcp](https://github.com/Akkiruk/craftos-mcp) CC:Tweaked emulator:
+
+```sh
+cd tests/craftos
+npm install       # once
+./run_tests.sh    # runs navigation and CANCEL scenarios on an emulated turtle
+```
+
+See [tests/craftos/README.md](tests/craftos/README.md) for what each test covers.
+

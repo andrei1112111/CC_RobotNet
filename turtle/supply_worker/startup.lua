@@ -116,6 +116,40 @@ local function gpsLocate(timeout)
     return nil
 end
 
+-- Determine the real facing with GPS: step forward, compare positions and
+-- step back. The worker cannot assume its facing on boot. Retried later if
+-- the first attempt fails.
+local facingKnown = false
+
+local function calibrateFacing()
+    if not position then return false end
+    local start = position
+    for _ = 1, 4 do
+        if turtle.forward() then
+            local fix = gpsLocate(5)
+            if fix and (fix.x ~= start.x or fix.z ~= start.z) then
+                if fix.x > start.x then
+                    facing.x, facing.z = 1, 0
+                elseif fix.x < start.x then
+                    facing.x, facing.z = -1, 0
+                elseif fix.z > start.z then
+                    facing.x, facing.z = 0, 1
+                else
+                    facing.x, facing.z = 0, -1
+                end
+                facingKnown = true
+                turtle.back()
+                position = start
+                return true
+            end
+            turtle.back()
+            return false
+        end
+        turtle.turnRight()
+    end
+    return false
+end
+
 -- ---------------------------------------------------------------------------
 -- Movement
 -- ---------------------------------------------------------------------------
@@ -196,8 +230,8 @@ local function tryHorizontal(target)
     end
     for _, axis in ipairs(axes) do
         if axis[1] ~= 0 or axis[2] ~= 0 then
-            local sx = axis[1] > 0 and 1 or -1
-            local sz = axis[2] > 0 and 1 or -1
+            local sx = axis[1] > 0 and 1 or (axis[1] < 0 and -1 or 0)
+            local sz = axis[2] > 0 and 1 or (axis[2] < 0 and -1 or 0)
             if face(sx, sz) and not turtle.detect() then
                 if moveForward() then return true end
             end
@@ -275,8 +309,8 @@ local function faceChest(target)
     local dz = target.z - position.z
     local dy = target.y - position.y
     if dx ~= 0 or dz ~= 0 then
-        local sx = dx > 0 and 1 or -1
-        local sz = dz > 0 and 1 or -1
+        local sx = dx > 0 and 1 or (dx < 0 and -1 or 0)
+        local sz = dz > 0 and 1 or (dz < 0 and -1 or 0)
         face(sx, sz)
         return "front"
     end
@@ -739,6 +773,11 @@ print("CC_RobotNet supply_worker")
 position = gpsLocate(5)
 if position then
     print("GPS: " .. position.x .. "," .. position.y .. "," .. position.z)
+    if calibrateFacing() then
+        print("Facing calibrated")
+    else
+        print("Facing unknown, assuming east")
+    end
 else
     print("GPS: no fix yet")
 end
@@ -758,11 +797,15 @@ while true do
         }, protocol)
     end
 
+    -- Periodic GPS re-fix to correct drift, and facing calibration retry.
     if now() - lastGpsFix > 30 then
         local fix = gpsLocate(3)
         if fix then
             position = fix
             lastGpsFix = now()
+        end
+        if not facingKnown then
+            calibrateFacing()
         end
     end
 

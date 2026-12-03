@@ -366,6 +366,24 @@ function Scheduler:reconcile()
     self.chests:pruneStale(Utils.now())
     self:rebuild()
 
+    -- Self-healing: a turtle whose role does not match its assigned task
+    -- (the first REFORMAT may have been lost) gets the command again.
+    local now = Utils.now()
+    for _, turtle in pairs(self.state.turtles or {}) do
+        if turtle.role ~= "chest_reviewer" and turtle.role ~= "boot" then
+            local entry = self:entryForTurtle(turtle)
+            if entry then
+                local neededRole = self:roleForKind(entry.kind)
+                if turtle.role ~= neededRole and now - (turtle.lastReformatAt or 0) > 30 then
+                    self.robotnet:sendReformat(turtle.computerId, neededRole)
+                    turtle.lastReformatAt = now
+                    turtle.role = neededRole
+                    turtle.taskState = "reformatting"
+                end
+            end
+        end
+    end
+
     local pending = {}
     for _, task in ipairs(self.state.systemTasks) do
         if task.assignedTo == nil then

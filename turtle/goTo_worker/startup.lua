@@ -4,6 +4,10 @@
 
 local protocol = "CC_RobotNet"
 local role = "goTo_worker"
+local OWNER = "andrei1112111"
+local REPO = "CC_RobotNet"
+local BRANCH = "main"
+local BASE = "https://raw.githubusercontent.com/" .. OWNER .. "/" .. REPO .. "/" .. BRANCH
 local FUEL_LOW_MULTIPLIER = 3   -- refuel when fuel < 3 * distance to the nearest chest
 local REFUEL_SUCCESS_FACTOR = 2 -- success: fuel gained >= 2 * fuel spent on the trip
 local MAX_LIFT = 6              -- max climb above the target to bypass obstacles
@@ -433,6 +437,15 @@ local function handleMessage(sender, message)
         statusText = "Cancelled"
         progress = nil
         print("[task] Cancelled")
+    elseif message.type == "REFORMAT" and type(message.role) == "string" and message.role ~= role then
+        print("[reformat] to " .. message.role)
+        task = nil
+        taskState = "idle"
+        shell.run("wget run " .. BASE .. "/turtle/install.lua " .. message.role)
+        -- The installer reboots. If it returned, the download failed:
+        -- wait, then re-announce so the hub can send REFORMAT again.
+        sleep(30)
+        rednet.broadcast({ type = "HELLO", role = role, name = os.getComputerLabel() or nil }, protocol)
     elseif message.type == "FUEL_ALLOW" then
         if message.ok and type(message.position) == "table" then
             refuel = {

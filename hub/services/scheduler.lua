@@ -233,12 +233,14 @@ function Scheduler:assign(entry)
     if turtle.role ~= neededRole then
         -- The turtle reboots with the new role and re-reports via HELLO;
         -- the task is sent again from onHello.
+        print("[scheduler] REFORMAT " .. tostring(turtle.name) .. " -> " .. neededRole)
         self.robotnet:sendReformat(turtle.computerId, neededRole)
         turtle.role = neededRole
         turtle.taskState = "reformatting"
         return true
     end
 
+    print("[scheduler] assign " .. tostring(entry.kind) .. " p" .. tostring(entry.priority) .. " to " .. tostring(turtle.name))
     self:sendTaskToTurtle(turtle, entry)
     return true
 end
@@ -375,6 +377,7 @@ function Scheduler:reconcile()
             if entry then
                 local neededRole = self:roleForKind(entry.kind)
                 if turtle.role ~= neededRole and now - (turtle.lastReformatAt or 0) > 30 then
+                    print("[scheduler] retry REFORMAT " .. tostring(turtle.name) .. " -> " .. neededRole)
                     self.robotnet:sendReformat(turtle.computerId, neededRole)
                     turtle.lastReformatAt = now
                     turtle.role = neededRole

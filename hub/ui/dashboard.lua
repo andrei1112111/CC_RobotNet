@@ -832,6 +832,9 @@ function Dashboard:createConfirm()
         end
 
         if self.createEditInstanceId then
+            -- Stop the current worker; the task goes back to the queue and is
+            -- reassigned with the new arguments.
+            self:cancelTaskWorkers(self.createEditInstanceId)
             self.taskInstances:restart(self.createEditInstanceId, finalArgs)
         else
             self.taskInstances:create(def.id, finalArgs)
@@ -953,6 +956,15 @@ function Dashboard:draw()
     end
 end
 
+-- Send CANCEL_TASK to every worker currently executing the task.
+function Dashboard:cancelTaskWorkers(instanceId)
+    for _, turtle in pairs(self.state.turtles or {}) do
+        if turtle.taskId == instanceId then
+            self.robotnet:sendCancel(turtle.computerId)
+        end
+    end
+end
+
 function Dashboard:onTouch(x, y)
     if not x or not y then return end
 
@@ -1006,11 +1018,7 @@ function Dashboard:onTouch(x, y)
                     -- Delete the task and cancel it on every worker.
                     local instance = self.taskInstances:getById(self.selectedTaskId)
                     if instance then
-                        for _, turtle in pairs(self.state.turtles or {}) do
-                            if turtle.taskId == instance.id then
-                                self.robotnet:sendCancel(turtle.computerId)
-                            end
-                        end
+                        self:cancelTaskWorkers(instance.id)
                         self.taskInstances:remove(instance.id)
                     end
                     self.selectedTaskId = nil

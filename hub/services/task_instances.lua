@@ -91,7 +91,9 @@ function TaskInstances:remove(instanceId)
     return true
 end
 
--- Update the arguments and put the task back into the queue.
+-- Update the arguments and put the task back into the queue. Any turtle
+-- working on the old version of the task is freed; the scheduler reassigns
+-- the task from scratch.
 function TaskInstances:restart(instanceId, args)
     local instance = self:getById(instanceId)
     if not instance then return false, "Unknown task" end
@@ -99,6 +101,16 @@ function TaskInstances:restart(instanceId, args)
     instance.state = "queued"
     instance.statusText = "Awaiting worker assignment"
     instance.createdAt = Utils.now()
+
+    for _, turtle in pairs(self.state.turtles or {}) do
+        if turtle.taskId == instanceId then
+            turtle.taskId = nil
+            turtle.taskState = "idle"
+            turtle.progress = nil
+            turtle.currentPriority = 0
+        end
+    end
+
     if self.store then self.store:save() end
     return true
 end

@@ -363,6 +363,7 @@ end
 -- ---------------------------------------------------------------------------
 
 function Scheduler:reconcile()
+    self.chests:pruneStale(Utils.now())
     self:rebuild()
 
     local pending = {}

@@ -257,4 +257,29 @@ function Chests:itemSources(item)
     return list
 end
 
+-- Remove chests whose reviewer turtle has not answered for more than
+-- 2 * pingIntervalSeconds. A live reviewer answers every ping (10s) and
+-- re-registers the chest on its next HELLO when it comes back.
+function Chests:pruneStale(now)
+    local threshold = self.config.pingIntervalSeconds * 2
+    for key, chest in pairs(self.state.chests or {}) do
+        local reviewerId = chest.reviewerId
+        local reviewer = reviewerId and (self.state.turtles or {})[tostring(reviewerId)] or nil
+
+        local reference
+        if reviewer then
+            reference = reviewer.lastPongAt or reviewer.lastMessageAt or reviewer.registeredAt
+        else
+            reference = chest.lastReportAt or chest.registeredAt
+        end
+
+        if reference == nil or now - reference > threshold then
+            self.state.chests[key] = nil
+            if reviewer and reviewer.role == "chest_reviewer" then
+                self.state.turtles[tostring(reviewerId)] = nil
+            end
+        end
+    end
+end
+
 return Chests

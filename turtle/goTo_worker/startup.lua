@@ -21,7 +21,8 @@ local function openModems()
     end
 end
 openModems()
-rednet.host(protocol, "CC_RobotNet-worker")
+-- Unique per computer: several workers share the network.
+pcall(rednet.host, protocol, "CC_RobotNet-worker-" .. tostring(os.getComputerID()))
 
 -- ---------------------------------------------------------------------------
 -- State

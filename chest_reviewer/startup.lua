@@ -16,7 +16,8 @@ local function openModems()
     end
 end
 openModems()
-rednet.host(protocol, "CC_RobotNet-reviewer")
+-- Unique per computer: two reviewers would collide on a shared hostname.
+pcall(rednet.host, protocol, "CC_RobotNet-reviewer-" .. tostring(os.getComputerID()))
 
 local serverId = nil
 local position = nil

@@ -16,7 +16,8 @@ local function openModems()
 end
 
 openModems()
-rednet.host(protocol, "CC_RobotNet-boot")
+-- Unique per computer: several boot workers share the network.
+pcall(rednet.host, protocol, "CC_RobotNet-boot-" .. tostring(os.getComputerID()))
 
 local serverId = nil
 local lastHello = 0

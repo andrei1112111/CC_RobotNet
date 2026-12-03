@@ -5,8 +5,8 @@
 
 local protocol = "CC_RobotNet"
 local role = "chest_reviewer"
-local SCAN_DELAY = 30      -- wait after the chest was opened
-local SCAN_COOLDOWN = 60   -- do not scan more often than this
+local SCAN_DELAY = 10      -- wait after the chest was opened
+local SCAN_COOLDOWN = 10   -- do not scan more often than this
 
 local function openModems()
     for _, side in ipairs(peripheral.getNames()) do

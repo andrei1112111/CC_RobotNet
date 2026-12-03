@@ -17,6 +17,14 @@ end
 function Store.load(config)
     fs.makeDir(config.dataDirectory)
 
+    -- Recover a save that was interrupted mid-replace (see writeState).
+    local backupPath = config.stateFile .. ".bak"
+    local tempPath = config.stateFile .. ".tmp"
+    if not fs.exists(config.stateFile) and fs.exists(backupPath) then
+        pcall(fs.move, backupPath, config.stateFile)
+    end
+    if fs.exists(tempPath) then fs.delete(tempPath) end
+
     if not fs.exists(config.stateFile) then
         return defaultState()
     end
@@ -51,25 +59,50 @@ function Store.load(config)
     return state
 end
 
-function Store.save(config, state)
-    fs.makeDir(config.dataDirectory)
-
-    local tempPath = config.stateFile .. ".tmp"
-    local handle, err = fs.open(tempPath, "w")
-    if not handle then return false, err end
-
-    local ok, serialized = pcall(textutils.serialize, state)
-    if not ok then
-        handle.close()
-        if fs.exists(tempPath) then fs.delete(tempPath) end
-        return false, serialized
+local function writeState(config, state)
+    local function remove(path)
+        if fs.exists(path) then fs.delete(path) end
     end
 
-    handle.write(serialized)
-    handle.close()
+    local ok, err = pcall(function()
+        fs.makeDir(config.dataDirectory)
 
-    if fs.exists(config.stateFile) then fs.delete(config.stateFile) end
-    fs.move(tempPath, config.stateFile)
+        local tempPath = config.stateFile .. ".tmp"
+        local backupPath = config.stateFile .. ".bak"
+
+        -- Serialize before touching the real file: if this fails the previous
+        -- state stays intact.
+        local serialized = textutils.serialize(state)
+
+        local handle, openErr = fs.open(tempPath, "w")
+        if not handle then error(openErr or "Cannot open temp state file", 0) end
+        handle.write(serialized)
+        handle.close()
+
+        -- fs.move refuses to overwrite an existing file, so park the current
+        -- file aside first. The backup also lets Store.load recover if the
+        -- computer stops between the two moves.
+        if fs.exists(config.stateFile) then
+            remove(backupPath)
+            local backedUp = pcall(fs.move, config.stateFile, backupPath)
+            if not backedUp then error("Cannot back up state file", 0) end
+        end
+
+        local moved, moveErr = pcall(fs.move, tempPath, config.stateFile)
+        if not moved then
+            -- Roll back to the previous state before reporting the failure.
+            pcall(fs.move, backupPath, config.stateFile)
+            error(moveErr or "Cannot move temp state into place", 0)
+        end
+
+        remove(backupPath)
+        remove(tempPath)
+        return true
+    end)
+
+    if not ok then
+        return false, err
+    end
     return true
 end
 
@@ -78,7 +111,7 @@ function Store.new(config, state)
 end
 
 function Store:save()
-    return Store.save(self.config, self.state)
+    return writeState(self.config, self.state)
 end
 
 return Store

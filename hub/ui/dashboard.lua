@@ -35,7 +35,7 @@ end
 local function taskSummary(state, task, now)
     local workers = getWorkers(state, task.id)
     if #workers == 0 then
-        return workers, task.statusText or task.state or "Ожидает исполнителя"
+        return workers, task.statusText or task.state or "Awaiting worker"
     end
 
     local completed = 0
@@ -61,12 +61,12 @@ local function taskSummary(state, task, now)
         end
     end
 
-    local pieces = { tostring(#workers) .. " роб." }
+    local pieces = { tostring(#workers) .. " robots" }
     if progressCount > 0 then
-        pieces[#pieces + 1] = string.format("ср. %.0f%%", progressSum / progressCount)
+        pieces[#pieces + 1] = string.format("avg %.0f%%", progressSum / progressCount)
     end
     if completed > 0 then
-        pieces[#pieces + 1] = tostring(completed) .. "/" .. tostring(#workers) .. " готово"
+        pieces[#pieces + 1] = tostring(completed) .. "/" .. tostring(#workers) .. " done"
     end
     if latestStatus then
         pieces[#pieces + 1] = latestStatus
@@ -76,7 +76,7 @@ local function taskSummary(state, task, now)
 end
 
 local function positionText(position)
-    if type(position) ~= "table" then return "Нет GPS" end
+    if type(position) ~= "table" then return "No GPS" end
     return string.format("%.0f, %.0f, %.0f", position.x, position.y, position.z)
 end
 
@@ -138,9 +138,9 @@ function Dashboard:drawHeader()
     self:writeAt(math.max(1, w - summaryWidth - 1), 1, summary, colors.lightGray, colors.gray, summaryWidth)
 
     local tabs = {
-        { id = "turtles", label = "Черепахи" },
-        { id = "tasks", label = "Задачи" },
-        { id = "map", label = "Карта" }
+        { id = "turtles", label = "Turtles" },
+        { id = "tasks", label = "Tasks" },
+        { id = "map", label = "Map" }
     }
     local tabWidth = math.floor(w / 3)
 
@@ -165,13 +165,13 @@ function Dashboard:drawPager(total, page, rowsPerPage)
     self:writeAt(5, self.height, tostring(page) .. "/" .. tostring(pages), colors.white, colors.gray, 12)
     self:writeAt(math.max(1, self.width - 2), self.height, ">", colors.white, colors.gray, 2)
     if self.width > 50 then
-        self:writeAt(math.floor(self.width / 2), self.height, "Нажмите на строку для подробностей", colors.lightGray, colors.gray, math.floor(self.width / 2))
+        self:writeAt(math.floor(self.width / 2), self.height, "Tap a row for details", colors.lightGray, colors.gray, math.floor(self.width / 2))
     end
 end
 
 function Dashboard:drawTurtleList()
     local turtles = getTurtles(self.state)
-    self:writeAt(2, 4, "Черепахи: " .. tostring(#turtles), colors.white, colors.black, math.min(36, self.width - 2))
+    self:writeAt(2, 4, "Turtles: " .. tostring(#turtles), colors.white, colors.black, math.min(36, self.width - 2))
 
     local nameWidth = math.max(10, math.floor(self.width * 0.19))
     local taskWidth = math.max(12, math.floor(self.width * 0.22))
@@ -184,10 +184,10 @@ function Dashboard:drawTurtleList()
 
     self:fillRow(5, colors.gray)
     self:writeAt(1, 5, " ", colors.white, colors.gray, 1)
-    self:writeAt(nameX, 5, "Имя", colors.white, colors.gray, nameWidth)
-    self:writeAt(taskX, 5, "Текущая задача", colors.white, colors.gray, taskWidth)
+    self:writeAt(nameX, 5, "Name", colors.white, colors.gray, nameWidth)
+    self:writeAt(taskX, 5, "Current task", colors.white, colors.gray, taskWidth)
     self:writeAt(posX, 5, "GPS X, Y, Z", colors.white, colors.gray, posWidth)
-    self:writeAt(statusX, 5, "Статус / прогресс", colors.white, colors.gray, statusWidth)
+    self:writeAt(statusX, 5, "Status / progress", colors.white, colors.gray, statusWidth)
 
     local rowsPerPage = math.max(1, self.height - self.rowStart - 1)
     local page = self.page.turtles or 1
@@ -216,7 +216,7 @@ function Dashboard:drawTurtleList()
     end
 
     if #turtles == 0 then
-        self:writeAt(3, 7, "Пока ни одна черепаха не зарегистрировалась.", colors.lightGray, colors.black, self.width - 4)
+        self:writeAt(3, 7, "No turtles have registered yet.", colors.lightGray, colors.black, self.width - 4)
     end
 
     self:drawPager(#turtles, page, rowsPerPage)
@@ -234,56 +234,56 @@ function Dashboard:drawTurtleDetail()
     local dotColor = health == "green" and colors.lime
         or (health == "yellow" and colors.yellow or colors.red)
     local task = self.taskInstances:getById(turtle.taskId)
-    local taskLabel = task and task.label or (turtle.taskId or "Нет задачи")
+    local taskLabel = task and task.label or (turtle.taskId or "No task")
 
-    self:writeAt(2, 4, "< НАЗАД", colors.cyan, colors.black, 12)
+    self:writeAt(2, 4, "< BACK", colors.cyan, colors.black, 12)
     self:writeAt(16, 4, tostring(turtle.name or "Turtle") .. "  (#" .. tostring(turtle.computerId) .. ")", colors.white, colors.black, self.width - 17)
-    self:writeAt(2, 6, "Сетевой статус:", colors.lightGray, colors.black, 24)
+    self:writeAt(2, 6, "Network status:", colors.lightGray, colors.black, 24)
     self:writeAt(27, 6, healthText, dotColor, colors.black, self.width - 28)
-    self:writeAt(2, 7, "Текущая задача:", colors.lightGray, colors.black, 24)
+    self:writeAt(2, 7, "Current task:", colors.lightGray, colors.black, 24)
     self:writeAt(27, 7, taskLabel, colors.white, colors.black, self.width - 28)
     self:writeAt(2, 8, "Task ID:", colors.lightGray, colors.black, 24)
     self:writeAt(27, 8, turtle.taskId or "—", colors.white, colors.black, self.width - 28)
-    self:writeAt(2, 9, "Состояние задачи:", colors.lightGray, colors.black, 24)
+    self:writeAt(2, 9, "Task state:", colors.lightGray, colors.black, 24)
     self:writeAt(27, 9, turtle.taskState or "—", colors.white, colors.black, self.width - 28)
 
-    local progress = type(turtle.progress) == "number" and string.format("%.1f%%", turtle.progress) or "не задан"
-    self:writeAt(2, 10, "Прогресс:", colors.lightGray, colors.black, 24)
+    local progress = type(turtle.progress) == "number" and string.format("%.1f%%", turtle.progress) or "not set"
+    self:writeAt(2, 10, "Progress:", colors.lightGray, colors.black, 24)
     self:writeAt(27, 10, progress, colors.white, colors.black, self.width - 28)
-    self:writeAt(2, 11, "Отчёт черепахи:", colors.lightGray, colors.black, 24)
+    self:writeAt(2, 11, "Turtle report:", colors.lightGray, colors.black, 24)
     self:writeAt(27, 11, turtle.statusText or "—", colors.white, colors.black, self.width - 28)
 
-    self:writeAt(2, 13, "Последние координаты GPS:", colors.lightGray, colors.black, 30)
+    self:writeAt(2, 13, "Last GPS position:", colors.lightGray, colors.black, 30)
     self:writeAt(32, 13, positionText(turtle.position), colors.white, colors.black, self.width - 33)
-    self:writeAt(2, 14, "Источник позиции:", colors.lightGray, colors.black, 30)
-    self:writeAt(32, 14, turtle.positionSource or "неизвестен", colors.white, colors.black, self.width - 33)
-    self:writeAt(2, 15, "Направление:", colors.lightGray, colors.black, 30)
+    self:writeAt(2, 14, "Position source:", colors.lightGray, colors.black, 30)
+    self:writeAt(32, 14, turtle.positionSource or "unknown", colors.white, colors.black, self.width - 33)
+    self:writeAt(2, 15, "Heading:", colors.lightGray, colors.black, 30)
     self:writeAt(32, 15, turtle.heading or "—", colors.white, colors.black, self.width - 33)
 
-    local lastPongAge = turtle.lastPongAt and Utils.formatAge(now - turtle.lastPongAt) or "ещё не отвечала"
-    local lastTelemetryAge = turtle.lastTelemetryAt and Utils.formatAge(now - turtle.lastTelemetryAt) or "ещё не отправляла"
-    self:writeAt(2, 17, "Последний Ping:", colors.lightGray, colors.black, 30)
+    local lastPongAge = turtle.lastPongAt and Utils.formatAge(now - turtle.lastPongAt) or "not answered yet"
+    local lastTelemetryAge = turtle.lastTelemetryAt and Utils.formatAge(now - turtle.lastTelemetryAt) or "not sent yet"
+    self:writeAt(2, 17, "Last Ping:", colors.lightGray, colors.black, 30)
     self:writeAt(32, 17, lastPongAge, colors.white, colors.black, self.width - 33)
-    self:writeAt(2, 18, "Последняя телеметрия:", colors.lightGray, colors.black, 30)
+    self:writeAt(2, 18, "Last telemetry:", colors.lightGray, colors.black, 30)
     self:writeAt(32, 18, lastTelemetryAge, colors.white, colors.black, self.width - 33)
 
-    local returnText = turtle.canReturnHome == false and "НЕТ — черепаха сообщила об ошибке" or "Да / неизвестно"
+    local returnText = turtle.canReturnHome == false and "NO — turtle reported an error" or "Yes / unknown"
     local returnColor = turtle.canReturnHome == false and colors.red or colors.lime
-    self:writeAt(2, 20, "Может вернуться домой:", colors.lightGray, colors.black, 30)
+    self:writeAt(2, 20, "Can return home:", colors.lightGray, colors.black, 30)
     self:writeAt(32, 20, returnText, returnColor, colors.black, self.width - 33)
 
     if turtle.fuel ~= nil then
         local fuelText = tostring(turtle.fuel)
         if turtle.fuelLimit then fuelText = fuelText .. " / " .. tostring(turtle.fuelLimit) end
-        self:writeAt(2, 21, "Топливо:", colors.lightGray, colors.black, 30)
+        self:writeAt(2, 21, "Fuel:", colors.lightGray, colors.black, 30)
         self:writeAt(32, 21, fuelText, colors.white, colors.black, self.width - 33)
     end
 end
 
 function Dashboard:drawTaskList()
     local tasks = self.taskInstances:getAll()
-    self:writeAt(2, 4, "Поставленные задачи: " .. tostring(#tasks), colors.white, colors.black, math.max(1, self.width - 25))
-    self:writeAt(math.max(1, self.width - 22), 4, "+ СОЗДАТЬ", colors.lime, colors.black, 20)
+    self:writeAt(2, 4, "Assigned tasks: " .. tostring(#tasks), colors.white, colors.black, math.max(1, self.width - 25))
+    self:writeAt(math.max(1, self.width - 22), 4, "+ CREATE", colors.lime, colors.black, 20)
 
     local labelWidth = math.max(14, math.floor(self.width * 0.20))
     local argsWidth = math.max(18, math.floor(self.width * 0.32))
@@ -295,10 +295,10 @@ function Dashboard:drawTaskList()
     local statusWidth = math.max(1, self.width - statusX + 1)
 
     self:fillRow(5, colors.gray)
-    self:writeAt(labelX, 5, "Задача / label", colors.white, colors.gray, labelWidth)
-    self:writeAt(argsX, 5, "Введённые аргументы", colors.white, colors.gray, argsWidth)
-    self:writeAt(workersX, 5, "Роботы", colors.white, colors.gray, workersWidth)
-    self:writeAt(statusX, 5, "Статус от исполнителей", colors.white, colors.gray, statusWidth)
+    self:writeAt(labelX, 5, "Task / label", colors.white, colors.gray, labelWidth)
+    self:writeAt(argsX, 5, "Entered arguments", colors.white, colors.gray, argsWidth)
+    self:writeAt(workersX, 5, "Robots", colors.white, colors.gray, workersWidth)
+    self:writeAt(statusX, 5, "Worker status", colors.white, colors.gray, statusWidth)
 
     local rowsPerPage = math.max(1, self.height - self.rowStart - 1)
     local page = self.page.tasks or 1
@@ -318,8 +318,8 @@ function Dashboard:drawTaskList()
     end
 
     if #tasks == 0 then
-        self:writeAt(3, 7, "Поставленных задач пока нет.", colors.lightGray, colors.black, self.width - 4)
-        self:writeAt(3, 8, "Нажмите + СОЗДАТЬ и выберите шаблон из GitHub tasks.json.", colors.lightGray, colors.black, self.width - 4)
+        self:writeAt(3, 7, "No tasks have been created yet.", colors.lightGray, colors.black, self.width - 4)
+        self:writeAt(3, 8, "Press + CREATE and pick a template from GitHub tasks.json.", colors.lightGray, colors.black, self.width - 4)
     end
 
     self:drawPager(#tasks, page, rowsPerPage)
@@ -336,18 +336,18 @@ function Dashboard:drawTaskDetail()
     local now = Utils.now()
     local _, summary = taskSummary(self.state, task, now)
 
-    self:writeAt(2, 4, "< НАЗАД", colors.cyan, colors.black, 12)
+    self:writeAt(2, 4, "< BACK", colors.cyan, colors.black, 12)
     self:writeAt(16, 4, task.label, colors.white, colors.black, self.width - 17)
     self:writeAt(2, 6, "Task instance ID:", colors.lightGray, colors.black, 24)
     self:writeAt(27, 6, task.id, colors.white, colors.black, self.width - 28)
-    self:writeAt(2, 7, "Шаблон ID:", colors.lightGray, colors.black, 24)
+    self:writeAt(2, 7, "Template ID:", colors.lightGray, colors.black, 24)
     self:writeAt(27, 7, task.definitionId or "—", colors.white, colors.black, self.width - 28)
-    self:writeAt(2, 8, "Описание:", colors.lightGray, colors.black, 24)
+    self:writeAt(2, 8, "Description:", colors.lightGray, colors.black, 24)
     self:writeAt(27, 8, task.description or "—", colors.white, colors.black, self.width - 28)
-    self:writeAt(2, 9, "Статус:", colors.lightGray, colors.black, 24)
-    self:writeAt(27, 9, summary or task.statusText or task.state or "Ожидает исполнителя", colors.white, colors.black, self.width - 28)
+    self:writeAt(2, 9, "Status:", colors.lightGray, colors.black, 24)
+    self:writeAt(27, 9, summary or task.statusText or task.state or "Awaiting worker", colors.white, colors.black, self.width - 28)
 
-    self:writeAt(2, 11, "Введённые аргументы:", colors.lightGray, colors.black, self.width - 4)
+    self:writeAt(2, 11, "Entered arguments:", colors.lightGray, colors.black, self.width - 4)
     local args = Utils.safeJson(task.args)
     local y = 12
     local remaining = args
@@ -361,7 +361,7 @@ function Dashboard:drawTaskDetail()
     end
 
     local workersY = math.min(22, math.max(y + 1, 16))
-    self:writeAt(2, workersY, "Исполнители: " .. tostring(#workers), colors.white, colors.black, self.width - 4)
+    self:writeAt(2, workersY, "Workers: " .. tostring(#workers), colors.white, colors.black, self.width - 4)
     local workerLimit = math.max(0, self.height - workersY - 2)
     for index = 1, math.min(#workers, workerLimit) do
         local turtle = workers[index]
@@ -379,10 +379,10 @@ function Dashboard:drawTaskDetail()
 end
 
 function Dashboard:drawMapPlaceholder()
-    self:writeAt(2, 5, "Карта флота", colors.white, colors.black, self.width - 4)
-    self:writeAt(2, 7, "Эта вкладка зарезервирована.", colors.lightGray, colors.black, self.width - 4)
-    self:writeAt(2, 8, "Позже здесь появится план базы, GPS-координаты и маршруты.", colors.lightGray, colors.black, self.width - 4)
-    self:writeAt(2, 10, "Сейчас сервер сохраняет последние координаты каждой черепахи.", colors.lightGray, colors.black, self.width - 4)
+    self:writeAt(2, 5, "Fleet map", colors.white, colors.black, self.width - 4)
+    self:writeAt(2, 7, "This tab is reserved.", colors.lightGray, colors.black, self.width - 4)
+    self:writeAt(2, 8, "The base plan, GPS coordinates and routes will appear here later.", colors.lightGray, colors.black, self.width - 4)
+    self:writeAt(2, 10, "The server is currently saving each turtle's last position.", colors.lightGray, colors.black, self.width - 4)
 end
 
 function Dashboard:draw()
@@ -462,7 +462,7 @@ function Dashboard:onTouch(x, y)
             term.clear()
             term.setCursorPos(1, 1)
             print("CC_RobotNet Server")
-            print("Создание задачи завершено. Управление продолжится на мониторе.")
+            print("Task creation finished. Control continues on the monitor.")
             return
         end
 

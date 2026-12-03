@@ -25,7 +25,7 @@ local function readArgument(name, argumentType)
             if Utils.isFiniteNumber(value) then
                 return value
             end
-            printError("Введите корректное число. Для отмены введите q.")
+            printError("Enter a valid number. Enter q to cancel.")
         elseif argumentType == "boolean" then
             local value = string.lower(tostring(raw or ""))
             if value == "true" or value == "yes" or value == "y" or value == "1" then
@@ -33,12 +33,12 @@ local function readArgument(name, argumentType)
             elseif value == "false" or value == "no" or value == "n" or value == "0" then
                 return false
             end
-            printError("Введите true/false (yes/no). Для отмены введите q.")
+            printError("Enter true/false (yes/no). Enter q to cancel.")
         elseif argumentType == "string" then
             if raw ~= nil and raw ~= "" then
                 return tostring(raw)
             end
-            printError("Поле обязательно. Введите непустую строку или q для отмены.")
+            printError("Field is required. Enter a non-empty string or q to cancel.")
         else
             return nil, "Unsupported argument type: " .. tostring(argumentType)
         end
@@ -79,19 +79,19 @@ function TaskInstances:createFromTerminal()
     if #definitions == 0 then
         term.clear()
         term.setCursorPos(1, 1)
-        print("CC_RobotNet / СОЗДАНИЕ ЗАДАЧИ")
+        print("CC_RobotNet / CREATE TASK")
         print("---------------------------")
-        printError("В GitHub tasks.json нет доступных шаблонов задач.")
-        print("Нажмите Enter для возврата к монитору.")
+        printError("No task templates are available in GitHub tasks.json.")
+        print("Press Enter to return to the monitor.")
         read()
         return false, "empty_catalog"
     end
 
     term.clear()
     term.setCursorPos(1, 1)
-    print("CC_RobotNet / СОЗДАНИЕ ЗАДАЧИ")
+    print("CC_RobotNet / CREATE TASK")
     print("---------------------------")
-    print("Выберите шаблон из tasks.json:")
+    print("Choose a template from tasks.json:")
 
     for index, definition in ipairs(definitions) do
         print(string.format("%d. %s (id: %s)", index, definition.label, definition.id))
@@ -100,7 +100,7 @@ function TaskInstances:createFromTerminal()
         end
     end
     print("")
-    print("Введите номер шаблона или q для отмены:")
+    print("Enter the template number or q to cancel:")
     write("> ")
     local selected = read()
     if selected == "q" or selected == "Q" then
@@ -110,8 +110,8 @@ function TaskInstances:createFromTerminal()
     local definitionIndex = tonumber(selected)
     local definition = definitionIndex and definitions[definitionIndex] or nil
     if not definition then
-        printError("Неверный номер шаблона.")
-        print("Нажмите Enter для возврата к монитору.")
+        printError("Invalid template number.")
+        print("Press Enter to return to the monitor.")
         read()
         return false, "invalid_selection"
     end
@@ -120,13 +120,13 @@ function TaskInstances:createFromTerminal()
     local argumentNames = sortedArgumentNames(definition.args)
 
     print("")
-    print("Аргументы задачи: " .. definition.label)
-    print("Для отмены на любом поле введите q.")
+    print("Task arguments: " .. definition.label)
+    print("Enter q on any field to cancel.")
 
     for _, name in ipairs(argumentNames) do
         local value, err = readArgument(name, definition.args[name])
         if err then
-            print("Создание задачи отменено.")
+            print("Task creation cancelled.")
             sleep(1)
             return false, err
         end
@@ -146,19 +146,19 @@ function TaskInstances:createFromTerminal()
         args = args,
         createdAt = now,
         state = "queued",
-        statusText = "Ожидает назначения исполнителя"
+        statusText = "Awaiting worker assignment"
     }
 
     self.state.taskInstances[#self.state.taskInstances + 1] = instance
     if self.store then
         local saved, saveError = self.store:save()
         if not saved then
-            printError("Задача создана в памяти, но не сохранена: " .. tostring(saveError))
+            printError("Task created in memory but not saved: " .. tostring(saveError))
         end
     end
 
     print("")
-    print("Задача добавлена: " .. instance.label)
+    print("Task added: " .. instance.label)
     print("Task instance ID: " .. instance.id)
     sleep(1)
     return true, instance

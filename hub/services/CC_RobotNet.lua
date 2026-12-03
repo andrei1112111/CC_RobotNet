@@ -64,7 +64,7 @@ function CC_RobotNet:getTurtle(computerId, message)
             taskId = nil,
             taskState = "uninitialised",
             progress = nil,
-            statusText = "Ожидает назначения задачи",
+            statusText = "Awaiting task assignment",
             position = nil,
             canReturnHome = nil
         }

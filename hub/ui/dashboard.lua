@@ -371,6 +371,37 @@ function Dashboard:drawTaskList()
         self:writeAt(3, 8, "Press + CREATE and pick a template from GitHub tasks.json.", colors.lightGray, colors.black, self.width - 4)
     end
 
+    -- System tasks (fuel service): shown under the user tasks.
+    local sysTasks = self.state.systemTasks or {}
+    if #sysTasks > 0 then
+        local sysY
+        if #tasks == 0 then
+            sysY = 10
+        else
+            sysY = self.rowStart + (stopIndex - startIndex) + 2
+        end
+        if sysY < self.height - 1 then
+            self:writeAt(2, sysY, "SYSTEM:", colors.gray, colors.black, self.width - 4)
+            sysY = sysY + 1
+            for _, sysTask in ipairs(sysTasks) do
+                if sysY >= self.height - 1 then break end
+                local what
+                if sysTask.kind == "refillChest" then
+                    what = "refill " .. tostring(sysTask.chestId)
+                else
+                    what = "move " .. tostring(sysTask.amount) .. " coal"
+                end
+                local who = "waiting"
+                if sysTask.assignedTo then
+                    local turtle = self.state.turtles[tostring(sysTask.assignedTo)]
+                    who = turtle and (turtle.name or tostring(turtle.computerId)) or tostring(sysTask.assignedTo)
+                end
+                self:writeAt(4, sysY, string.format("p%d %s | %s", sysTask.priority, what, who), colors.yellow, colors.black, self.width - 6)
+                sysY = sysY + 1
+            end
+        end
+    end
+
     self:drawPager(#tasks, page, rowsPerPage)
 end
 

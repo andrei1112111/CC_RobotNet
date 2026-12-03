@@ -54,6 +54,7 @@ function CC_RobotNet:getTurtle(computerId, message)
         turtle = {
             computerId = computerId,
             name = type(reportedName) == "string" and reportedName ~= "" and reportedName or ("turtle-" .. key),
+            role = nil,
             registeredAt = now,
             lastMessageAt = now,
             lastTelemetryAt = nil,
@@ -62,6 +63,10 @@ function CC_RobotNet:getTurtle(computerId, message)
             pingState = "waiting",
             pendingPingNonce = nil,
             taskId = nil,
+            systemTaskId = nil,
+            currentPriority = 0,
+            waitingAtChestId = nil,
+            refuelChestId = nil,
             taskState = "uninitialised",
             progress = nil,
             statusText = "Awaiting task assignment",
@@ -101,8 +106,20 @@ function CC_RobotNet:handleMessage(computerId, message)
 
     if messageType == "HELLO" then
         local turtle = self:getTurtle(computerId, message)
+        if type(message.role) == "string" then
+            turtle.role = message.role
+        end
         self:sendWelcome(computerId, turtle)
-        print("[CC_RobotNet] Registered " .. turtle.name .. " (#" .. tostring(computerId) .. ")")
+        print("[CC_RobotNet] Registered " .. turtle.name .. " (#" .. tostring(computerId) .. ") role=" .. tostring(turtle.role or "unknown"))
+
+        if turtle.role == "chest_reviewer" then
+            -- Reviewers are not part of the worker fleet; register the chest.
+            if self.chests then
+                self.chests:register(computerId, message.position, message.chestPosition)
+            end
+        elseif self.scheduler then
+            self.scheduler:onHello(turtle)
+        end
         return
     end
 
@@ -125,11 +142,45 @@ function CC_RobotNet:handleMessage(computerId, message)
         return
     end
 
+    if messageType == "FUEL_REQUEST" then
+        if self.scheduler then self.scheduler:handleFuelRequest(turtle, message.reason) end
+        return
+    end
+
+    if messageType == "REFUEL_RESULT" then
+        if self.scheduler then self.scheduler:handleRefuelResult(turtle, message) end
+        return
+    end
+
+    if messageType == "REFUEL_WAIT" then
+        if self.scheduler then self.scheduler:handleRefuelWait(turtle, message) end
+        return
+    end
+
+    if messageType == "NEAREST_CHEST_REQUEST" then
+        if self.scheduler then self.scheduler:handleNearestChestRequest(turtle) end
+        return
+    end
+
+    if messageType == "CHEST_REPORT" then
+        if self.chests then self.chests:updateReport(computerId, message) end
+        return
+    end
+
+    if messageType == "SUPPLY_RESULT" then
+        if self.scheduler then self.scheduler:handleSupplyResult(turtle, message) end
+        return
+    end
+
     if messageType == "TELEMETRY" then
         turtle.lastTelemetryAt = now
 
         if type(message.taskId) == "string" and message.taskId ~= "" then
-            turtle.taskId = message.taskId
+            -- System task ids start with "sys-"; only user task ids are
+            -- stored in turtle.taskId.
+            if message.taskId:sub(1, 4) ~= "sys-" then
+                turtle.taskId = message.taskId
+            end
         else
             turtle.taskId = nil
         end
@@ -167,6 +218,13 @@ function CC_RobotNet:handleMessage(computerId, message)
         end
         if type(message.fuelLimit) == "number" then
             turtle.fuelLimit = message.fuelLimit
+        end
+        if type(message.role) == "string" then
+            turtle.role = message.role
+        end
+
+        if message.taskState == "completed" and self.scheduler then
+            self.scheduler:onTaskCompleted(turtle)
         end
         return
     end
@@ -234,6 +292,51 @@ function CC_RobotNet:saveLoop()
             printError("[storage] Could not save server state: " .. tostring(err))
         end
     end
+end
+
+function CC_RobotNet:sendAssign(computerId, kind, label, taskId, data)
+    rednet.send(computerId, {
+        type = "ASSIGN_TASK",
+        taskId = taskId,
+        kind = kind,
+        label = label,
+        data = data or {}
+    }, self.config.protocol)
+end
+
+function CC_RobotNet:sendReformat(computerId, role)
+    rednet.send(computerId, {
+        type = "REFORMAT",
+        role = role
+    }, self.config.protocol)
+end
+
+function CC_RobotNet:sendFuelAllow(computerId, ok, position, limit, reason, chestId)
+    rednet.send(computerId, {
+        type = "FUEL_ALLOW",
+        ok = ok,
+        position = position,
+        limit = limit,
+        reason = reason,
+        chestId = chestId
+    }, self.config.protocol)
+end
+
+function CC_RobotNet:sendNearestChest(computerId, position, distance)
+    rednet.send(computerId, {
+        type = "NEAREST_CHEST",
+        position = position,
+        distance = distance
+    }, self.config.protocol)
+end
+
+function CC_RobotNet:sendRetryRefuel(computerId, position, limit, chestId)
+    rednet.send(computerId, {
+        type = "RETRY_REFUEL",
+        position = position,
+        limit = limit,
+        chestId = chestId
+    }, self.config.protocol)
 end
 
 return CC_RobotNet

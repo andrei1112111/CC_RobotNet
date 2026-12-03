@@ -1,0 +1,166 @@
+-- CC_RobotNet chest_reviewer.
+-- A stationary turtle placed ON TOP of a trapped chest. It registers the
+-- chest with the hub and reports the chest contents whenever the chest has
+-- been opened (redstone signal) and 30 seconds have passed.
+
+local protocol = "CC_RobotNet"
+local role = "chest_reviewer"
+local SCAN_DELAY = 30      -- wait after the chest was opened
+local SCAN_COOLDOWN = 60   -- do not scan more often than this
+
+local function openModems()
+    for _, side in ipairs(peripheral.getNames()) do
+        if peripheral.getType(side) == "modem" then
+            rednet.open(side)
+        end
+    end
+end
+openModems()
+rednet.host(protocol, "CC_RobotNet-reviewer")
+
+local serverId = nil
+local position = nil
+local chestPosition = nil
+local chestSide = nil
+local lastScanAt = 0
+local lastHello = 0
+local lastGpsFix = 0
+
+local function now()
+    return os.epoch and (os.epoch("utc") / 1000) or os.clock()
+end
+
+local function gpsLocate(timeout)
+    local ok, x, y, z = pcall(gps.locate, timeout or 3)
+    if ok and type(x) == "number" and type(y) == "number" and type(z) == "number" then
+        return { x = x, y = y, z = z }
+    end
+    return nil
+end
+
+-- Find the chest side: preferred setup is the turtle ON TOP of the chest.
+local function findChest()
+    for _, side in ipairs({ "bottom", "top", "front", "left", "right", "back" }) do
+        local t = peripheral.getType(side)
+        if t == "minecraft:chest" or t == "inventory" then
+            return side
+        end
+    end
+    return nil
+end
+
+local function hello()
+    rednet.broadcast({
+        type = "HELLO",
+        role = role,
+        name = os.getComputerLabel() or nil,
+        position = position,
+        chestPosition = chestPosition
+    }, protocol)
+end
+
+local function scanChest()
+    local chest = peripheral.wrap(chestSide)
+    if not chest then return end
+
+    local slots = {}
+    local size = chest.size()
+    for slot = 1, size do
+        local detail = chest.getItemDetail(slot)
+        if detail then
+            slots[#slots + 1] = {
+                slot = slot,
+                name = detail.name,
+                count = detail.count
+            }
+        end
+    end
+
+    local firstSlotName = nil
+    local firstDetail = chest.getItemDetail(1)
+    if firstDetail then firstSlotName = firstDetail.name end
+
+    local report = {
+        type = "CHEST_REPORT",
+        role = role,
+        position = position,
+        chestPosition = chestPosition,
+        firstSlotName = firstSlotName,
+        slots = slots
+    }
+
+    if serverId then
+        rednet.send(serverId, report, protocol)
+    else
+        rednet.broadcast(report, protocol)
+    end
+    print("Reported chest: " .. tostring(#slots) .. " filled slots")
+end
+
+term.clear()
+term.setCursorPos(1, 1)
+print("CC_RobotNet chest_reviewer")
+
+chestSide = findChest()
+if not chestSide then
+    printError("No chest found. Place the turtle on a trapped chest.")
+end
+
+position = gpsLocate(5)
+if position then
+    if chestSide == "bottom" then
+        chestPosition = { x = position.x, y = position.y - 1, z = position.z }
+    elseif chestSide == "top" then
+        chestPosition = { x = position.x, y = position.y + 1, z = position.z }
+    else
+        -- Horizontal setup: report the turtle position as an estimate.
+        chestPosition = { x = position.x, y = position.y, z = position.z }
+    end
+    print("GPS: " .. position.x .. "," .. position.y .. "," .. position.z)
+else
+    print("GPS: no fix yet")
+end
+
+while true do
+    -- Redstone: the trapped chest powers us when a player opens it.
+    local signal = 0
+    if chestSide then
+        signal = redstone.getInput(chestSide) or 0
+    end
+
+    if signal > 0 and chestSide and now() - lastScanAt > SCAN_COOLDOWN then
+        print("Chest opened, waiting " .. tostring(SCAN_DELAY) .. "s...")
+        sleep(SCAN_DELAY)
+        scanChest()
+        lastScanAt = now()
+    end
+
+    local sender, message = rednet.receive(protocol, 1)
+    if sender and type(message) == "table" then
+        if message.type == "WELCOME" then
+            serverId = sender
+            print("Connected to hub #" .. tostring(serverId))
+        elseif message.type == "PING" then
+            rednet.send(sender, { type = "PONG", nonce = message.nonce }, protocol)
+        end
+    end
+
+    -- Keep the registration fresh and the GPS position up to date.
+    if now() - lastGpsFix > 60 then
+        local fix = gpsLocate(3)
+        if fix then
+            position = fix
+            if chestSide == "bottom" then
+                chestPosition = { x = position.x, y = position.y - 1, z = position.z }
+            elseif chestSide == "top" then
+                chestPosition = { x = position.x, y = position.y + 1, z = position.z }
+            end
+            lastGpsFix = now()
+        end
+    end
+
+    if now() - lastHello > 60 then
+        lastHello = now()
+        hello()
+    end
+end

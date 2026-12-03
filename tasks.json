@@ -1,13 +1,27 @@
 {
   "tasks": [
     {
-        "id":"1",
-        "label": "goTo",
-        "discription": "make turtle go to the point",
-        "args": {
-            "x": "numeric",
-            "y": "numeric",
-            "z": "numeric"
+      "id": "goTo",
+      "label": "goTo",
+      "description": "Make the turtle go to the point",
+      "args": {
+        "x": "numeric",
+        "y": "numeric",
+        "z": "numeric"
+      }
+    },
+    {
+      "id": "supply",
+      "label": "supply",
+      "description": "Move resources between chests",
+      "args": {
+        "priority": "numeric",
+        "type": "numeric",
+        "item": "numeric",
+        "count": "numeric",
+        "x": "numeric",
+        "y": "numeric",
+        "z": "numeric"
       }
     }
   ]

@@ -1,0 +1,671 @@
+-- CC_RobotNet supply_worker.
+-- Everything goTo_worker does, plus moving items between chests for supply
+-- jobs assigned by the hub (refill, distribution, resource delivery).
+
+local protocol = "CC_RobotNet"
+local role = "supply_worker"
+local FUEL_LOW_MULTIPLIER = 3   -- refuel when fuel < 3 * distance to the nearest chest
+local REFUEL_SUCCESS_FACTOR = 2 -- success: fuel gained >= 2 * fuel spent on the trip
+local MAX_LIFT = 6              -- max climb above the target to bypass obstacles
+local COAL = "minecraft:coal"
+
+-- ---------------------------------------------------------------------------
+-- Modem
+-- ---------------------------------------------------------------------------
+
+local function openModems()
+    for _, side in ipairs(peripheral.getNames()) do
+        if peripheral.getType(side) == "modem" then
+            rednet.open(side)
+        end
+    end
+end
+openModems()
+rednet.host(protocol, "CC_RobotNet-worker")
+
+-- ---------------------------------------------------------------------------
+-- State
+-- ---------------------------------------------------------------------------
+
+local serverId = nil
+local position = nil
+local facing = { x = 1, z = 0 }
+local taskState = "idle"          -- idle | assigned | going | refueling | waiting
+local statusText = "Idle"
+local progress = nil
+local canReturnHome = true
+local stuckCounter = 0
+
+-- Supply job: {taskId, kind, item, moves = {{from,to,amount}}, moveIndex,
+--              carry, taken, deposited, lastFrom, lastTo}
+local job = nil
+local jobPhase = "idle"           -- idle | collect | deliver
+
+local refuel = nil
+local nearestChest = nil
+local waitTarget = nil
+local waitChestId = nil
+local waitChestPosition = nil
+local waitReported = false
+
+local lastTelemetry = 0
+local lastChestAsk = 0
+local lastHello = 0
+local lastRefuelRequest = 0
+local lastGpsFix = 0
+local refuelDeniedAt = 0
+
+local function now()
+    return os.epoch and (os.epoch("utc") / 1000) or os.clock()
+end
+
+-- ---------------------------------------------------------------------------
+-- GPS
+-- ---------------------------------------------------------------------------
+
+local function gpsLocate(timeout)
+    local ok, x, y, z = pcall(gps.locate, timeout or 3)
+    if ok and type(x) == "number" and type(y) == "number" and type(z) == "number" then
+        return { x = x, y = y, z = z }
+    end
+    return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Movement
+-- ---------------------------------------------------------------------------
+
+local function turnLeft()
+    turtle.turnLeft()
+    local nx, nz = facing.z, -facing.x
+    facing.x, facing.z = nx, nz
+end
+
+local function turnRight()
+    turtle.turnRight()
+    local nx, nz = -facing.z, facing.x
+    facing.x, facing.z = nx, nz
+end
+
+local function face(dx, dz)
+    if facing.x == dx and facing.z == dz then return true end
+    for _ = 1, 4 do
+        turnRight()
+        if facing.x == dx and facing.z == dz then return true end
+    end
+    return false
+end
+
+local function moveForward()
+    if turtle.forward() then
+        position.x = position.x + facing.x
+        position.z = position.z + facing.z
+        return true
+    end
+    return false
+end
+
+local function moveUp()
+    if turtle.up() then
+        position.y = position.y + 1
+        return true
+    end
+    return false
+end
+
+local function moveDown()
+    if turtle.down() then
+        position.y = position.y - 1
+        return true
+    end
+    return false
+end
+
+local function approachCell(target)
+    if type(target) ~= "table" or not position then return nil end
+    local candidates = {
+        { x = target.x + 1, y = target.y, z = target.z },
+        { x = target.x - 1, y = target.y, z = target.z },
+        { x = target.x, y = target.y, z = target.z + 1 },
+        { x = target.x, y = target.y, z = target.z - 1 },
+        { x = target.x, y = target.y + 1, z = target.z }
+    }
+    table.sort(candidates, function(a, b)
+        local da = math.abs(a.x - position.x) + math.abs(a.y - position.y) + math.abs(a.z - position.z)
+        local db = math.abs(b.x - position.x) + math.abs(b.y - position.y) + math.abs(b.z - position.z)
+        return da < db
+    end)
+    return candidates[1]
+end
+
+local function stepToward(target)
+    local dx = target.x - position.x
+    local dz = target.z - position.z
+
+    if position.y > target.y then
+        if not turtle.detectDown() and moveDown() then return true end
+    end
+
+    local axes
+    if math.abs(dx) >= math.abs(dz) then
+        axes = { { dx, 0 }, { 0, dz } }
+    else
+        axes = { { 0, dz }, { dx, 0 } }
+    end
+    for _, axis in ipairs(axes) do
+        if axis[1] ~= 0 or axis[2] ~= 0 then
+            local sx = axis[1] > 0 and 1 or -1
+            local sz = axis[2] > 0 and 1 or -1
+            if face(sx, sz) and not turtle.detect() then
+                if moveForward() then return true end
+            end
+        end
+    end
+
+    if not turtle.detectUp() and position.y < target.y + MAX_LIFT then
+        if moveUp() then return true end
+    end
+
+    local perp = { { facing.z, -facing.x }, { -facing.z, facing.x } }
+    for _, dir in ipairs(perp) do
+        if face(dir[1], dir[2]) and not turtle.detect() then
+            if moveForward() then return true end
+        end
+    end
+
+    if position.y > target.y and not turtle.detectDown() then
+        if moveDown() then return true end
+    end
+
+    return false
+end
+
+local function headingText()
+    if facing.z ~= 0 then
+        if facing.z > 0 then return "south" end
+        return "north"
+    end
+    if facing.x > 0 then return "east" end
+    return "west"
+end
+
+local function faceChest(target)
+    local dx = target.x - position.x
+    local dz = target.z - position.z
+    local dy = target.y - position.y
+    if dx ~= 0 or dz ~= 0 then
+        local sx = dx > 0 and 1 or -1
+        local sz = dz > 0 and 1 or -1
+        face(sx, sz)
+        return "front"
+    end
+    if dy < 0 then return "bottom" end
+    if dy > 0 then return "top" end
+    return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Inventory helpers
+-- ---------------------------------------------------------------------------
+
+local function suckFrom(side, count)
+    if side == "bottom" then return turtle.suckDown(count) end
+    if side == "top" then return turtle.suckUp(count) end
+    return turtle.suck(count)
+end
+
+local function dropTo(side, count)
+    if side == "bottom" then return turtle.dropDown(count) end
+    if side == "top" then return turtle.dropUp(count) end
+    if count then return turtle.drop(count) end
+    return turtle.drop()
+end
+
+local function takeItem(item, maxCount, side)
+    local remaining = maxCount
+    for _ = 1, 64 do
+        if remaining <= 0 then break end
+        local free = nil
+        for slot = 1, 16 do
+            if turtle.getItemCount(slot) == 0 then
+                free = slot
+                break
+            end
+        end
+        if not free then break end
+        turtle.select(free)
+        suckFrom(side, math.min(remaining, 64))
+        local detail = turtle.getItemDetail()
+        if not detail then break end
+        if detail.name == item then
+            remaining = remaining - math.min(detail.count, remaining)
+        else
+            dropTo(side)
+        end
+    end
+    return maxCount - remaining
+end
+
+-- Deposit up to count of the item into the container on `side`.
+local function depositItem(item, count, side)
+    local remaining = count
+    for slot = 1, 16 do
+        if remaining <= 0 then break end
+        turtle.select(slot)
+        local detail = turtle.getItemDetail()
+        if detail and detail.name == item then
+            local n = math.min(detail.count, remaining)
+            dropTo(side, n)
+            remaining = remaining - n
+        end
+    end
+    return count - remaining
+end
+
+local function refuelAll()
+    for slot = 1, 16 do
+        turtle.select(slot)
+        local detail = turtle.getItemDetail()
+        if detail and detail.name == COAL then
+            turtle.refuel()
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Messaging
+-- ---------------------------------------------------------------------------
+
+local function sendToServer(message)
+    if serverId then
+        rednet.send(serverId, message, protocol)
+    else
+        rednet.broadcast(message, protocol)
+    end
+end
+
+local function sendTelemetry()
+    lastTelemetry = now()
+    sendToServer({
+        type = "TELEMETRY",
+        role = role,
+        taskId = job and job.taskId or nil,
+        taskState = taskState,
+        progress = progress,
+        statusText = statusText,
+        position = position,
+        positionSource = "gps",
+        heading = headingText(),
+        fuel = turtle.getFuelLevel(),
+        fuelLimit = turtle.getFuelLimit(),
+        canReturnHome = canReturnHome
+    })
+end
+
+local function handleMessage(sender, message)
+    if type(message) ~= "table" then return end
+
+    if message.type == "WELCOME" then
+        serverId = sender
+    elseif message.type == "PING" then
+        rednet.send(sender, { type = "PONG", nonce = message.nonce }, protocol)
+    elseif message.type == "ASSIGN_TASK" and message.kind == "supply" then
+        local data = message.data or {}
+        if type(data.moves) == "table" and #data.moves > 0 then
+            job = {
+                taskId = message.taskId,
+                kind = data.kind or "supply",
+                item = data.item or COAL,
+                moves = data.moves,
+                moveIndex = 1,
+                carry = 0,
+                taken = 0,
+                deposited = 0,
+                lastFrom = nil,
+                lastTo = nil
+            }
+            jobPhase = "collect"
+            taskState = "assigned"
+            statusText = "Supply job: " .. tostring(job.item)
+            progress = 0
+            print("[job] supply " .. job.item .. " (" .. #data.moves .. " moves)")
+        end
+    elseif message.type == "FUEL_ALLOW" then
+        if message.ok and type(message.position) == "table" then
+            refuel = {
+                chestPosition = message.position,
+                chestId = message.chestId,
+                limit = tonumber(message.limit) or 100,
+                startFuel = turtle.getFuelLevel(),
+                arrivalFuel = nil,
+                arrived = false,
+                stuck = 0
+            }
+            taskState = "refueling"
+            statusText = "Going to refuel"
+        else
+            refuelDeniedAt = now()
+            taskState = job and "assigned" or "idle"
+            statusText = "Refuel denied, keeping calm"
+        end
+    elseif message.type == "NEAREST_CHEST" and type(message.position) == "table" then
+        nearestChest = {
+            position = message.position,
+            distance = tonumber(message.distance)
+        }
+    elseif message.type == "RETRY_REFUEL" and type(message.position) == "table" then
+        refuel = {
+            chestPosition = message.position,
+            chestId = message.chestId,
+            limit = tonumber(message.limit) or 100,
+            startFuel = turtle.getFuelLevel(),
+            arrivalFuel = nil,
+            arrived = false,
+            stuck = 0
+        }
+        taskState = "refueling"
+        statusText = "Retrying refuel"
+        waitTarget = nil
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Fuel service (same as goTo_worker)
+-- ---------------------------------------------------------------------------
+
+local function fuelNumber()
+    local fuel = turtle.getFuelLevel()
+    if fuel == "unlimited" then return nil end
+    return fuel
+end
+
+local function shouldRefuel()
+    local fuel = fuelNumber()
+    if fuel == nil then return false end
+    if fuel < 5 then return true end
+    if now() - refuelDeniedAt < 60 then return false end
+    if nearestChest and nearestChest.distance and nearestChest.distance > 0 then
+        if fuel < FUEL_LOW_MULTIPLIER * nearestChest.distance then return true end
+    end
+    return false
+end
+
+local function refuelStep()
+    local fuel = fuelNumber()
+    if fuel == nil then
+        taskState = "idle"
+        refuel = nil
+        return
+    end
+
+    if not refuel then
+        if now() - lastRefuelRequest > 10 then
+            lastRefuelRequest = now()
+            sendToServer({ type = "FUEL_REQUEST", reason = "low" })
+        end
+        return
+    end
+
+    if not refuel.arrived then
+        local target = approachCell(refuel.chestPosition)
+        if not position or not target then
+            refuel = nil
+            taskState = "idle"
+            statusText = "No GPS fix"
+            return
+        end
+
+        local moved = stepToward(target)
+        if not moved then
+            refuel.stuck = (refuel.stuck or 0) + 1
+            if refuel.stuck > 60 then
+                sendToServer({
+                    type = "REFUEL_RESULT",
+                    success = false,
+                    chestPosition = refuel.chestPosition,
+                    chestId = refuel.chestId,
+                    taken = 0
+                })
+                refuel = nil
+                taskState = "waiting"
+                statusText = "Cannot reach the chest"
+            end
+        else
+            refuel.stuck = 0
+        end
+
+        local dx = refuel.chestPosition.x - position.x
+        local dy = refuel.chestPosition.y - position.y
+        local dz = refuel.chestPosition.z - position.z
+        if math.abs(dx) + math.abs(dz) <= 1 and dy >= -1 and dy <= 0 then
+            refuel.arrived = true
+            refuel.arrivalFuel = fuel
+        end
+        return
+    end
+
+    local side = faceChest(refuel.chestPosition)
+    local taken = side and takeItem(COAL, refuel.limit, side) or 0
+    refuelAll()
+    local gained = turtle.getFuelLevel() - refuel.arrivalFuel
+    local spent = math.max(0, refuel.startFuel - refuel.arrivalFuel)
+    local success = gained >= REFUEL_SUCCESS_FACTOR * spent
+
+    local chestPosition = refuel.chestPosition
+    local chestId = refuel.chestId
+    refuel = nil
+
+    if success then
+        taskState = job and "assigned" or "idle"
+        statusText = job and "Back to work" or "Idle"
+        sendToServer({
+            type = "REFUEL_RESULT",
+            success = true,
+            chestPosition = chestPosition,
+            chestId = chestId,
+            taken = taken
+        })
+    else
+        waitTarget = { x = chestPosition.x + 1, y = chestPosition.y, z = chestPosition.z }
+        waitChestId = chestId
+        waitChestPosition = chestPosition
+        waitReported = false
+        taskState = "waiting"
+        statusText = "Waiting at the chest"
+        sendToServer({
+            type = "REFUEL_RESULT",
+            success = false,
+            chestPosition = chestPosition,
+            chestId = chestId,
+            taken = taken
+        })
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Supply job state machine
+-- ---------------------------------------------------------------------------
+
+local function jobStep()
+    if not job then
+        jobPhase = "idle"
+        return
+    end
+    if not position then
+        statusText = "No GPS fix"
+        return
+    end
+
+    local move = job.moves[job.moveIndex]
+
+    if jobPhase == "collect" then
+        if not move then
+            -- Everything is done: report the result.
+            sendToServer({
+                type = "SUPPLY_RESULT",
+                taskId = job.taskId,
+                item = job.item,
+                taken = job.taken,
+                deposited = job.deposited,
+                fromPosition = job.lastFrom,
+                toPosition = job.lastTo
+            })
+            statusText = "Supply done"
+            taskState = "idle"
+            job = nil
+            jobPhase = "idle"
+            progress = 100
+            print("[job] Done")
+            return
+        end
+
+        -- Phase 1: go to the source chest and take the items.
+        local target = approachCell(move.from)
+        if not target then return end
+        local dx = move.from.x - position.x
+        local dy = move.from.y - position.y
+        local dz = move.from.z - position.z
+        if math.abs(dx) + math.abs(dz) <= 1 and dy >= -1 and dy <= 0 then
+            local side = faceChest(move.from)
+            job.carry = side and takeItem(job.item, move.amount, side) or 0
+            job.taken = job.taken + job.carry
+            job.lastFrom = move.from
+            jobPhase = "deliver"
+            stuckCounter = 0
+            statusText = "Delivering " .. tostring(job.item)
+        else
+            if not stepToward(target) then
+                stuckCounter = stuckCounter + 1
+                if stuckCounter > 60 then
+                    -- Source unreachable: fail this move, keep the rest.
+                    job.moveIndex = job.moveIndex + 1
+                    stuckCounter = 0
+                end
+            else
+                stuckCounter = 0
+            end
+        end
+        local doneMoves = job.moveIndex - 1
+        progress = #job.moves > 0 and math.floor(doneMoves / #job.moves * 100) or 0
+    else
+        -- Phase 2: go to the destination chest and deposit.
+        local target = approachCell(move.to)
+        if not target then return end
+        local dx = move.to.x - position.x
+        local dy = move.to.y - position.y
+        local dz = move.to.z - position.z
+        if math.abs(dx) + math.abs(dz) <= 1 and dy >= -1 and dy <= 0 then
+            local side = faceChest(move.to)
+            local deposited = side and depositItem(job.item, job.carry, side) or 0
+            job.deposited = job.deposited + deposited
+            job.lastTo = move.to
+            job.carry = 0
+            job.moveIndex = job.moveIndex + 1
+            jobPhase = "collect"
+            stuckCounter = 0
+            statusText = "Collecting " .. tostring(job.item)
+        else
+            if not stepToward(target) then
+                stuckCounter = stuckCounter + 1
+                if stuckCounter > 60 then
+                    -- Destination unreachable: drop this move.
+                    job.moveIndex = job.moveIndex + 1
+                    job.carry = 0
+                    jobPhase = "collect"
+                    stuckCounter = 0
+                end
+            else
+                stuckCounter = 0
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Work state machine
+-- ---------------------------------------------------------------------------
+
+local function workStep()
+    local fuel = fuelNumber()
+
+    if (taskState == "idle" or taskState == "assigned") and fuel ~= nil then
+        if shouldRefuel() then
+            taskState = "refueling"
+            statusText = "Heading to refuel"
+            refuel = nil
+            lastRefuelRequest = 0
+        end
+    end
+
+    if taskState == "assigned" then
+        jobStep()
+    elseif taskState == "refueling" then
+        refuelStep()
+    elseif taskState == "waiting" then
+        if waitTarget and position then
+            local arrived = position.x == waitTarget.x
+                and position.y == waitTarget.y
+                and position.z == waitTarget.z
+            if not arrived then
+                stepToward(waitTarget)
+            elseif not waitReported then
+                waitReported = true
+                sendToServer({
+                    type = "REFUEL_WAIT",
+                    chestId = waitChestId,
+                    chestPosition = waitChestPosition
+                })
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Main loop
+-- ---------------------------------------------------------------------------
+
+term.clear()
+term.setCursorPos(1, 1)
+print("CC_RobotNet supply_worker")
+
+position = gpsLocate(5)
+if position then
+    print("GPS: " .. position.x .. "," .. position.y .. "," .. position.z)
+else
+    print("GPS: no fix yet")
+end
+
+while true do
+    local sender, message = rednet.receive(protocol, 0.1)
+    if sender then
+        handleMessage(sender, message)
+    end
+
+    if serverId == nil and now() - lastHello > 5 then
+        lastHello = now()
+        rednet.broadcast({
+            type = "HELLO",
+            role = role,
+            name = os.getComputerLabel() or nil
+        }, protocol)
+    end
+
+    if now() - lastGpsFix > 30 then
+        local fix = gpsLocate(3)
+        if fix then
+            position = fix
+            lastGpsFix = now()
+        end
+    end
+
+    workStep()
+
+    if now() - lastTelemetry > 5 then
+        sendTelemetry()
+    end
+
+    if now() - lastChestAsk > 30 then
+        lastChestAsk = now()
+        sendToServer({ type = "NEAREST_CHEST_REQUEST" })
+    end
+end

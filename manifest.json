@@ -1,5 +1,5 @@
 {
-  "version": "0.0.1",
+  "version": "0.0.2",
   "files": [
     "hub/startup.lua",
     "hub/config.lua",
@@ -9,6 +9,9 @@
     "hub/services/task_catalog.lua",
     "hub/services/task_instances.lua",
     "hub/services/CC_RobotNet.lua",
+    "hub/services/chests.lua",
+    "hub/services/scheduler.lua",
+    "hub/services/floppy.lua",
     "hub/ui/dashboard.lua"
   ]
 }

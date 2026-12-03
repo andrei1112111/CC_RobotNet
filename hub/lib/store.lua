@@ -10,7 +10,12 @@ local function defaultState()
         nextTaskNumber = 1,
         catalogUpdatedAt = 0,
         catalogLastError = nil,
-        pingCounter = 0
+        pingCounter = 0,
+        chests = {},
+        reviewers = {},
+        systemTasks = {},
+        nextSystemTaskNumber = 1,
+        nextChestNumber = 1
     }
 end
 
@@ -55,6 +60,15 @@ function Store.load(config)
     end
     if type(state.catalogUpdatedAt) ~= "number" then state.catalogUpdatedAt = 0 end
     if type(state.pingCounter) ~= "number" then state.pingCounter = 0 end
+    if type(state.chests) ~= "table" then state.chests = {} end
+    if type(state.reviewers) ~= "table" then state.reviewers = {} end
+    if type(state.systemTasks) ~= "table" then state.systemTasks = {} end
+    if type(state.nextSystemTaskNumber) ~= "number" or state.nextSystemTaskNumber < 1 then
+        state.nextSystemTaskNumber = 1
+    end
+    if type(state.nextChestNumber) ~= "number" or state.nextChestNumber < 1 then
+        state.nextChestNumber = 1
+    end
 
     return state
 end

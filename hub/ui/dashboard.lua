@@ -6,7 +6,9 @@ Dashboard.__index = Dashboard
 local function getTurtles(state)
     local list = {}
     for _, turtle in pairs(state.turtles or {}) do
-        list[#list + 1] = turtle
+        if turtle.role ~= "chest_reviewer" then
+            list[#list + 1] = turtle
+        end
     end
     table.sort(list, function(a, b)
         local aName = string.lower(tostring(a.name or ""))
@@ -99,7 +101,16 @@ local function sortedArgNames(args)
     return names
 end
 
-function Dashboard.new(config, state, taskCatalog, taskInstances, robotnet)
+local function indexOf(list, value)
+    for i, v in ipairs(list or {}) do
+        if v == value then return i end
+    end
+    return nil
+end
+
+local TABS = { "turtles", "tasks", "chests", "service", "map" }
+
+function Dashboard.new(config, state, taskCatalog, taskInstances, robotnet, chests, floppy)
     local monitor, monitorName = peripheral.find("monitor")
     return setmetatable({
         config = config,
@@ -107,6 +118,8 @@ function Dashboard.new(config, state, taskCatalog, taskInstances, robotnet)
         taskCatalog = taskCatalog,
         taskInstances = taskInstances,
         robotnet = robotnet,
+        chests = chests,
+        floppy = floppy,
         monitor = monitor,
         monitorName = monitorName,
         width = 0,
@@ -114,7 +127,9 @@ function Dashboard.new(config, state, taskCatalog, taskInstances, robotnet)
         activeTab = "turtles",
         selectedTurtleId = nil,
         selectedTaskId = nil,
-        page = { turtles = 1, tasks = 1 },
+        selectedChestId = nil,
+        serviceMessage = nil,
+        page = { turtles = 1, tasks = 1, chests = 1 },
         rowStart = 6,
         creating = false,
         createPhase = "select",
@@ -159,7 +174,9 @@ function Dashboard:drawHeader()
     self:writeAt(2, 1, "CC_RobotNet / CONTROL", colors.white, colors.gray, math.min(28, w - 2))
 
     local turtleCount = 0
-    for _ in pairs(self.state.turtles or {}) do turtleCount = turtleCount + 1 end
+    for _, turtle in pairs(self.state.turtles or {}) do
+        if turtle.role ~= "chest_reviewer" then turtleCount = turtleCount + 1 end
+    end
     local taskCount = #(self.taskInstances:getAll())
     local summary = tostring(turtleCount) .. " TURTLES  |  " .. tostring(taskCount) .. " TASKS"
     local summaryWidth = Utils.utf8Length(summary)
@@ -168,14 +185,16 @@ function Dashboard:drawHeader()
     local tabs = {
         { id = "turtles", label = "Turtles" },
         { id = "tasks", label = "Tasks" },
+        { id = "chests", label = "Chests" },
+        { id = "service", label = "Service" },
         { id = "map", label = "Map" }
     }
-    local tabWidth = math.floor(w / 3)
+    local tabWidth = math.floor(w / #tabs)
 
     self:fillRow(2, colors.black)
     for index, tab in ipairs(tabs) do
         local x = (index - 1) * tabWidth + 1
-        local width = index == 3 and (w - x + 1) or tabWidth
+        local width = index == #tabs and (w - x + 1) or tabWidth
         local bg = self.activeTab == tab.id and colors.blue or colors.black
         local fg = self.activeTab == tab.id and colors.white or colors.lightGray
         self:writeAt(x, 2, string.rep(" ", width), fg, bg, width)
@@ -230,7 +249,7 @@ function Dashboard:drawTurtleList()
         local dotColor = health == "green" and colors.lime
             or (health == "yellow" and colors.yellow or colors.red)
         local task = self.taskInstances:getById(turtle.taskId)
-        local taskName = task and task.label or (turtle.taskId or "—")
+        local taskName = task and task.label or (turtle.taskId or turtle.systemTaskId or "—")
         local status = turtle.statusText or turtle.taskState or "—"
         if type(turtle.progress) == "number" then
             status = string.format("%.0f%% | %s", turtle.progress, status)
@@ -262,7 +281,7 @@ function Dashboard:drawTurtleDetail()
     local dotColor = health == "green" and colors.lime
         or (health == "yellow" and colors.yellow or colors.red)
     local task = self.taskInstances:getById(turtle.taskId)
-    local taskLabel = task and task.label or (turtle.taskId or "No task")
+    local taskLabel = task and task.label or (turtle.taskId or turtle.systemTaskId or "No task")
 
     self:writeAt(2, 4, "< BACK", colors.cyan, colors.black, 12)
     self:writeAt(16, 4, tostring(turtle.name or "Turtle") .. "  (#" .. tostring(turtle.computerId) .. ")", colors.white, colors.black, self.width - 17)
@@ -413,6 +432,91 @@ function Dashboard:drawMapPlaceholder()
     self:writeAt(2, 10, "The server is currently saving each turtle's last position.", colors.lightGray, colors.black, self.width - 4)
 end
 
+function Dashboard:drawChestList()
+    local chests = self.chests:getAll()
+    local totalFuel = self.chests:totalFuel()
+    self:writeAt(2, 4, "Chests: " .. tostring(#chests) .. "  Fuel: " .. tostring(totalFuel), colors.white, colors.black, math.max(1, self.width - 25))
+
+    self:fillRow(5, colors.gray)
+    self:writeAt(2, 5, "Kind", colors.white, colors.gray, 12)
+    self:writeAt(15, 5, "Coal", colors.white, colors.gray, 8)
+    self:writeAt(24, 5, "Position", colors.white, colors.gray, math.max(1, self.width - 25))
+
+    local rowsPerPage = math.max(1, self.height - self.rowStart - 1)
+    local page = self.page.chests or 1
+    local startIndex = (page - 1) * rowsPerPage + 1
+    local stopIndex = math.min(#chests, startIndex + rowsPerPage - 1)
+
+    for index = startIndex, stopIndex do
+        local chest = chests[index]
+        local y = self.rowStart + (index - startIndex)
+        local kind = self.chests:effectiveKind(chest)
+        local kindColor = kind == "fuel" and colors.orange or colors.lightBlue
+        self:writeAt(2, y, kind, kindColor, colors.black, 12)
+        self:writeAt(15, y, tostring(self.chests:coal(chest)), colors.white, colors.black, 8)
+        self:writeAt(24, y, positionText(chest.position), colors.lightGray, colors.black, math.max(1, self.width - 25))
+    end
+
+    if #chests == 0 then
+        self:writeAt(3, 7, "No chests registered yet.", colors.lightGray, colors.black, self.width - 4)
+        self:writeAt(3, 8, "Boot a chest reviewer turtle on a trapped chest.", colors.lightGray, colors.black, self.width - 4)
+    end
+
+    self:drawPager(#chests, page, rowsPerPage)
+end
+
+function Dashboard:drawChestDetail()
+    local chest = self.chests:getById(self.selectedChestId)
+    if not chest then
+        self.selectedChestId = nil
+        return self:drawChestList()
+    end
+
+    local kind = self.chests:effectiveKind(chest)
+    self:writeAt(2, 4, "< BACK", colors.cyan, colors.black, 12)
+    self:writeAt(16, 4, chest.id, colors.white, colors.black, self.width - 17)
+    self:writeAt(2, 5, "Type: " .. kind, kind == "fuel" and colors.orange or colors.lightBlue, colors.black, self.width - 4)
+    self:writeAt(2, 6, "Position: " .. positionText(chest.position), colors.white, colors.black, self.width - 4)
+
+    self:drawButton(2, 8, 20, "SWITCH TYPE", colors.black, colors.lime)
+
+    self:writeAt(2, 10, "Contents:", colors.lightGray, colors.black, self.width - 4)
+    local items = {}
+    for name, count in pairs(chest.items or {}) do
+        if (tonumber(count) or 0) > 0 then
+            items[#items + 1] = { name = name, count = tonumber(count) }
+        end
+    end
+    table.sort(items, function(a, b) return a.name < b.name end)
+
+    local y = 11
+    for _, item in ipairs(items) do
+        if y >= self.height then break end
+        self:writeAt(4, y, string.format("%s x%d", item.name, item.count), colors.white, colors.black, self.width - 6)
+        y = y + 1
+    end
+end
+
+function Dashboard:drawService()
+    self:writeAt(2, 4, "Service / floppy writer", colors.white, colors.black, self.width - 4)
+
+    local status = self.floppy:status()
+    local statusText, statusColor = "Ready", colors.lime
+    if status == "no_drive" then
+        statusText, statusColor = "No disk drive attached", colors.red
+    elseif status == "no_disk" then
+        statusText, statusColor = "No floppy disk in the drive", colors.yellow
+    end
+    self:writeAt(2, 6, "Drive: " .. statusText, statusColor, colors.black, self.width - 4)
+
+    self:drawButton(2, 8, 28, "1. WRITE TURTLE FLOPPY", colors.black, colors.lime)
+    self:drawButton(2, 9, 28, "2. WRITE CHEST FLOPPY", colors.black, colors.orange)
+
+    if self.serviceMessage then
+        self:writeAt(2, 11, self.serviceMessage, colors.lightGray, colors.black, self.width - 4)
+    end
+end
+
 function Dashboard:drawButton(x, y, w, label, fg, bg)
     self:writeAt(x, y, string.rep(" ", w), fg, bg, w)
     self:writeAt(x, y, label, fg, bg, w)
@@ -512,6 +616,34 @@ function Dashboard:drawCreateArgs()
         self:writeAt(2, 7, "Digits only on the touch screen", colors.lightGray, colors.black, self.width - 4)
     end
 
+    if def and def.id == "supply" then
+        if name == "priority" then
+            self:writeAt(2, 7, "Higher = more urgent (default 6)", colors.lightGray, colors.black, self.width - 4)
+        elseif name == "type" then
+            self:writeAt(2, 7, "1 = fuel, 2 = resources", colors.lightGray, colors.black, self.width - 4)
+        elseif name == "item" then
+            self:writeAt(2, 7, "Resources in the network:", colors.lightGray, colors.black, self.width - 4)
+            local resources = self.chests:resourceList()
+            local y = 8
+            for i, resource in ipairs(resources) do
+                if y >= top - 3 then break end
+                self:writeAt(4, y, string.format("%d. %s x%d", i, resource.name, resource.count), colors.white, colors.black, self.width - 6)
+                y = y + 1
+            end
+            if #resources == 0 then
+                self:writeAt(4, 8, "No resources in the network", colors.red, colors.black, self.width - 6)
+            end
+        elseif name == "count" then
+            self:writeAt(2, 7, "Amount to deliver", colors.lightGray, colors.black, self.width - 4)
+        elseif name == "x" then
+            self:writeAt(2, 7, "Destination chest X", colors.lightGray, colors.black, self.width - 4)
+        elseif name == "y" then
+            self:writeAt(2, 7, "Destination chest Y", colors.lightGray, colors.black, self.width - 4)
+        elseif name == "z" then
+            self:writeAt(2, 7, "Destination chest Z", colors.lightGray, colors.black, self.width - 4)
+        end
+    end
+
     if self.createError then
         self:writeAt(2, top - 2, self.createError, colors.red, colors.black, self.width - 4)
     end
@@ -574,7 +706,13 @@ function Dashboard:createConfirm()
         end
 
         local def = self.createDefinitions[number]
-        self.createArgNames = sortedArgNames(def.args)
+        if def.id == "supply" then
+            -- Fixed, user-friendly order for the supply task.
+            self.createArgNames = { "priority", "type", "item", "count", "x", "y", "z" }
+        else
+            self.createArgNames = sortedArgNames(def.args)
+        end
+
         if #self.createArgNames == 0 then
             self.taskInstances:create(def.id, {})
             self:resetCreate()
@@ -605,9 +743,55 @@ function Dashboard:createConfirm()
     self.createError = nil
 
     if self.createArgIndex > #self.createArgNames then
-        self.taskInstances:create(def.id, self.createArgs)
+        if def.id == "supply" then
+            local resolved, resolveError = self:resolveSupplyArgs(self.createArgs)
+            if resolveError then
+                self.createError = resolveError
+                -- Let the user fix the amount (or the resource number).
+                self.createArgIndex = indexOf(self.createArgNames, "count") or #self.createArgNames
+                self.createBuffer = ""
+                return
+            end
+            self.taskInstances:create(def.id, resolved)
+        else
+            self.taskInstances:create(def.id, self.createArgs)
+        end
         self:resetCreate()
     end
+end
+
+function Dashboard:resolveSupplyArgs(args)
+    local priority = tonumber(args.priority) or 6
+    local typeNumber = tonumber(args.type)
+    local supplyType = typeNumber == 1 and "fuel" or "resources"
+
+    local resolved = {
+        priority = priority,
+        type = supplyType,
+        x = tonumber(args.x),
+        y = tonumber(args.y),
+        z = tonumber(args.z)
+    }
+
+    if supplyType == "resources" then
+        local resources = self.chests:resourceList()
+        local itemIndex = tonumber(args.item)
+        local resource = resources[itemIndex]
+        if not resource then
+            return nil, "Pick a resource number from the list"
+        end
+        local count = tonumber(args.count)
+        if not count or count < 1 then
+            return nil, "Enter a valid amount"
+        end
+        if resource.count < count then
+            return nil, string.format("Not enough %s (have %d)", resource.name, resource.count)
+        end
+        resolved.item = resource.name
+        resolved.count = count
+    end
+
+    return resolved
 end
 
 function Dashboard:onCreateTouch(x, y)
@@ -676,6 +860,14 @@ function Dashboard:draw()
         else
             self:drawTaskList()
         end
+    elseif self.activeTab == "chests" then
+        if self.selectedChestId then
+            self:drawChestDetail()
+        else
+            self:drawChestList()
+        end
+    elseif self.activeTab == "service" then
+        self:drawService()
     else
         self:drawMapPlaceholder()
     end
@@ -690,16 +882,14 @@ function Dashboard:onTouch(x, y)
     end
 
     if y == 2 then
-        local third = math.floor(self.width / 3)
-        if x <= third then
-            self.activeTab = "turtles"
-        elseif x <= third * 2 then
-            self.activeTab = "tasks"
-        else
-            self.activeTab = "map"
-        end
+        local tabWidth = math.floor(self.width / #TABS)
+        local index = math.floor((x - 1) / tabWidth) + 1
+        if index < 1 then index = 1 end
+        if index > #TABS then index = #TABS end
+        self.activeTab = TABS[index]
         self.selectedTurtleId = nil
         self.selectedTaskId = nil
+        self.selectedChestId = nil
         return
     end
 
@@ -751,6 +941,47 @@ function Dashboard:onTouch(x, y)
                 local maxPage = math.max(1, math.ceil(#tasks / rowsPerPage))
                 self.page.tasks = math.min(maxPage, self.page.tasks + 1)
             end
+        end
+    elseif self.activeTab == "chests" then
+        if self.selectedChestId then
+            local chest = self.chests:getById(self.selectedChestId)
+            if not chest then
+                self.selectedChestId = nil
+                return
+            end
+            if y == 4 and x <= 14 then
+                self.selectedChestId = nil
+                return
+            end
+            if y == 8 and x <= 22 then
+                local newKind = self.chests:effectiveKind(chest) == "fuel" and "resources" or "fuel"
+                self.chests:setKind(chest.id, newKind)
+                return
+            end
+            return
+        end
+
+        local chests = self.chests:getAll()
+        local rowsPerPage = math.max(1, self.height - self.rowStart - 1)
+        if y >= self.rowStart and y < self.rowStart + rowsPerPage then
+            local index = (self.page.chests - 1) * rowsPerPage + (y - self.rowStart) + 1
+            local chest = chests[index]
+            if chest then self.selectedChestId = chest.id end
+        elseif y == self.height then
+            if x <= 4 then
+                self.page.chests = math.max(1, self.page.chests - 1)
+            elseif x >= self.width - 4 then
+                local maxPage = math.max(1, math.ceil(#chests / rowsPerPage))
+                self.page.chests = math.min(maxPage, self.page.chests + 1)
+            end
+        end
+    elseif self.activeTab == "service" then
+        if y == 8 and x <= 30 then
+            local ok, err = self.floppy:write("turtle")
+            self.serviceMessage = ok and "Floppy written: turtle installer" or tostring(err)
+        elseif y == 9 and x <= 30 then
+            local ok, err = self.floppy:write("chest_reviewer")
+            self.serviceMessage = ok and "Floppy written: chest reviewer installer" or tostring(err)
         end
     end
 end

@@ -4,14 +4,22 @@ local Store = dofile("/CC_RobotNet/hub/lib/store.lua")
 local TaskCatalog = dofile("/CC_RobotNet/hub/services/task_catalog.lua")
 local CC_RobotNet = dofile("/CC_RobotNet/hub/services/CC_RobotNet.lua")
 local TaskInstances = dofile("/CC_RobotNet/hub/services/task_instances.lua")
+local Chests = dofile("/CC_RobotNet/hub/services/chests.lua")
+local Scheduler = dofile("/CC_RobotNet/hub/services/scheduler.lua")
+local Floppy = dofile("/CC_RobotNet/hub/services/floppy.lua")
 local Dashboard = dofile("/CC_RobotNet/hub/ui/dashboard.lua")
 
 local state = Store.load(CONFIG)
 local store = Store.new(CONFIG, state)
 local catalog = TaskCatalog.new(CONFIG, state)
-local robotnet = CC_RobotNet.new(CONFIG, state, store)
 local taskInstances = TaskInstances.new(CONFIG, state, catalog, store)
-local dashboard = Dashboard.new(CONFIG, state, catalog, taskInstances, robotnet)
+local chests = Chests.new(CONFIG, state)
+local robotnet = CC_RobotNet.new(CONFIG, state, store)
+local scheduler = Scheduler.new(CONFIG, state, robotnet, chests, taskInstances)
+local floppy = Floppy.new(CONFIG)
+robotnet.chests = chests
+robotnet.scheduler = scheduler
+local dashboard = Dashboard.new(CONFIG, state, catalog, taskInstances, robotnet, chests, floppy)
 
 local function printBanner()
     term.clear()
@@ -39,6 +47,14 @@ local ok, err = pcall(function()
         printError("[catalog] Using cached catalogue: " .. tostring(refreshError))
     end
 
+    -- Write the turtle installer to an empty floppy in the drive, if any.
+    local wroteFloppy, floppyError = floppy:writeIfReady("turtle")
+    if wroteFloppy then
+        print("[floppy] Turtle installer written to the floppy.")
+    elseif floppyError and floppyError ~= "no_drive" and floppyError ~= "no_disk" and floppyError ~= "has_data" then
+        printError("[floppy] " .. tostring(floppyError))
+    end
+
     store:save()
     print("[server] Running. Press Ctrl+T to terminate.")
 
@@ -47,6 +63,7 @@ local ok, err = pcall(function()
         function() robotnet:pingLoop() end,
         function() catalog:refreshLoop() end,
         function() robotnet:saveLoop() end,
+        function() scheduler:runLoop() end,
         function() dashboard:runLoop() end
     )
 end)

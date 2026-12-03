@@ -1,0 +1,522 @@
+local Utils = dofile("/CC_RobotNet/hub/lib/utils.lua")
+
+local Scheduler = {}
+Scheduler.__index = Scheduler
+
+local USER_PRIORITY = 6
+local DISTRIBUTE_PRIORITY = 3
+local REFILL_PRIORITY = 10
+local COAL = "minecraft:coal"
+
+function Scheduler.new(config, state, robotnet, chests, taskInstances)
+    return setmetatable({
+        config = config,
+        state = state,
+        robotnet = robotnet,
+        chests = chests,
+        taskInstances = taskInstances
+    }, Scheduler)
+end
+
+function Scheduler:getSystemTask(taskId)
+    for _, task in ipairs(self.state.systemTasks or {}) do
+        if task.id == taskId then return task end
+    end
+    return nil
+end
+
+function Scheduler:roleForKind(kind)
+    if kind == "goTo" then return "goTo_worker" end
+    return "supply_worker"
+end
+
+-- ---------------------------------------------------------------------------
+-- System task building
+-- ---------------------------------------------------------------------------
+
+-- Remove stale tasks and create newly needed ones (refill / distribution).
+function Scheduler:rebuild()
+    local tasks = self.state.systemTasks
+    local refillThreshold = self.config.fuelTakeLimit * self.config.fuelRefillThreshold
+
+    local wanted = {}
+
+    -- Refill: fuel chests that are running low (priority 10). Only when
+    -- another chest has coal to share.
+    for _, chest in pairs(self.state.chests) do
+        if self.chests:effectiveKind(chest) == "fuel" then
+            if self.chests:coal(chest) < refillThreshold and #self.chests:fuelSources(chest.id) > 0 then
+                wanted[#wanted + 1] = {
+                    kind = "refillChest",
+                    chestId = chest.id,
+                    priority = REFILL_PRIORITY
+                }
+            end
+        end
+    end
+
+    -- Distribution: balance coal between fuel chests (priority 3).
+    local plan = self.chests:distributionPlan()
+    for _, move in ipairs(plan) do
+        wanted[#wanted + 1] = {
+            kind = "distributeFuel",
+            fromId = move.from,
+            toId = move.to,
+            amount = move.amount,
+            priority = DISTRIBUTE_PRIORITY
+        }
+    end
+
+    local function sameTask(task, wish)
+        if task.kind ~= wish.kind then return false end
+        if wish.kind == "refillChest" then
+            return task.chestId == wish.chestId
+        end
+        return task.fromId == wish.fromId and task.toId == wish.toId
+    end
+
+    -- Drop unassigned tasks that are no longer wanted. Assigned tasks stay
+    -- until the worker reports them done.
+    for i = #tasks, 1, -1 do
+        local task = tasks[i]
+        local keep = task.assignedTo ~= nil
+        if not keep then
+            for _, wish in ipairs(wanted) do
+                if sameTask(task, wish) then keep = true break end
+            end
+        end
+        if not keep then table.remove(tasks, i) end
+    end
+
+    -- Add tasks that do not exist yet.
+    for _, wish in ipairs(wanted) do
+        local exists = false
+        for _, task in ipairs(tasks) do
+            if sameTask(task, wish) then exists = true break end
+        end
+        if not exists then
+            local number = self.state.nextSystemTaskNumber
+            self.state.nextSystemTaskNumber = number + 1
+            tasks[#tasks + 1] = {
+                id = string.format("sys-%06d", number),
+                kind = wish.kind,
+                priority = wish.priority,
+                chestId = wish.chestId,
+                fromId = wish.fromId,
+                toId = wish.toId,
+                amount = wish.amount,
+                assignedTo = nil,
+                createdAt = Utils.now()
+            }
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Assignment
+-- ---------------------------------------------------------------------------
+
+function Scheduler:userTaskPriority(instance)
+    local priority = instance and instance.args and tonumber(instance.args.priority)
+    if not priority or priority ~= priority then return USER_PRIORITY end
+    return priority
+end
+
+function Scheduler:taskForTurtle(turtle)
+    if turtle.taskId then
+        local instance = self.taskInstances:getById(turtle.taskId)
+        return instance, self:userTaskPriority(instance)
+    end
+    if turtle.systemTaskId then
+        local task = self:getSystemTask(turtle.systemTaskId)
+        return task, task and task.priority or 0
+    end
+    return nil, 0
+end
+
+-- Free the turtle from its current work; unfinished user tasks go back to the
+-- queue (they always restart from the beginning).
+function Scheduler:releaseTurtle(turtle)
+    if turtle.taskId then
+        local instance = self.taskInstances:getById(turtle.taskId)
+        if instance and instance.state ~= "completed" and instance.state ~= "done" then
+            instance.state = "queued"
+        end
+        turtle.taskId = nil
+    end
+    if turtle.systemTaskId then
+        local task = self:getSystemTask(turtle.systemTaskId)
+        if task then task.assignedTo = nil end
+        turtle.systemTaskId = nil
+    end
+    turtle.taskState = "idle"
+    turtle.progress = nil
+    turtle.currentPriority = 0
+end
+
+-- Pick a worker for a task: idle turtle of the needed role first, then any
+-- idle turtle, then turtles doing strictly lower-priority work.
+function Scheduler:findWorker(neededRole, priority)
+    local best, bestScore = nil, -1
+
+    for _, turtle in pairs(self.state.turtles or {}) do
+        if turtle.role ~= "chest_reviewer" then
+            local _, currentPriority = self:taskForTurtle(turtle)
+            local busy = turtle.taskId ~= nil or turtle.systemTaskId ~= nil
+
+            local score = -1
+            if not busy then
+                if turtle.role == neededRole then
+                    score = 4
+                elseif turtle.role == "boot" then
+                    score = 2
+                else
+                    score = 1
+                end
+            elseif currentPriority < priority then
+                if turtle.role == neededRole then
+                    score = 3
+                else
+                    score = 1
+                end
+            end
+
+            if score > bestScore then
+                best, bestScore = turtle, score
+            end
+        end
+    end
+
+    return best
+end
+
+function Scheduler:entryForTurtle(turtle)
+    if turtle.taskId then
+        local instance = self.taskInstances:getById(turtle.taskId)
+        if instance then
+            return {
+                task = instance,
+                priority = self:userTaskPriority(instance),
+                kind = instance.definitionId,
+                instanceId = instance.id
+            }
+        end
+    end
+    if turtle.systemTaskId then
+        local task = self:getSystemTask(turtle.systemTaskId)
+        if task then
+            return { task = task, priority = task.priority, kind = task.kind }
+        end
+    end
+    return nil
+end
+
+function Scheduler:assign(entry)
+    local turtle = self:findWorker(self:roleForKind(entry.kind), entry.priority)
+    if not turtle then return false end
+
+    self:releaseTurtle(turtle)
+    turtle.currentPriority = entry.priority
+
+    if entry.instanceId then
+        local instance = self.taskInstances:getById(entry.instanceId)
+        if instance then
+            instance.state = "assigned"
+            turtle.taskId = entry.instanceId
+        end
+    else
+        entry.task.assignedTo = turtle.computerId
+        turtle.systemTaskId = entry.task.id
+    end
+
+    local neededRole = self:roleForKind(entry.kind)
+    if turtle.role ~= neededRole then
+        -- The turtle reboots with the new role and re-reports via HELLO;
+        -- the task is sent again from onHello.
+        self.robotnet:sendReformat(turtle.computerId, neededRole)
+        turtle.role = neededRole
+        turtle.taskState = "reformatting"
+        return true
+    end
+
+    self:sendTaskToTurtle(turtle, entry)
+    return true
+end
+
+function Scheduler:sendTaskToTurtle(turtle, entry)
+    if entry.instanceId then
+        local instance = self.taskInstances:getById(entry.instanceId)
+        if not instance then return end
+
+        if instance.definitionId == "goTo" then
+            self.robotnet:sendAssign(turtle.computerId, "goTo", instance.label, instance.id, {
+                position = {
+                    x = tonumber(instance.args.x),
+                    y = tonumber(instance.args.y),
+                    z = tonumber(instance.args.z)
+                }
+            })
+        else
+            local job = self:supplyMoves(instance)
+            if #(job.moves or {}) == 0 then
+                instance.state = "completed"
+                instance.statusText = "Nothing to do"
+                turtle.taskId = nil
+                turtle.taskState = "idle"
+                turtle.currentPriority = 0
+                return
+            end
+            self:sendSupplyJob(turtle, job)
+        end
+        turtle.taskState = "assigned"
+        return
+    end
+
+    local task = entry.task
+    if task.kind == "refillChest" then
+        local chest = self.chests:getById(task.chestId)
+        if not chest then return end
+        local need = self.config.fuelTakeLimit
+        local moves = {}
+        for _, source in ipairs(self.chests:fuelSources(chest.id)) do
+            if need <= 0 then break end
+            local amount = math.min(need, source.amount)
+            moves[#moves + 1] = { from = source.position, to = chest.position, amount = amount }
+            need = need - amount
+        end
+        if #moves == 0 then
+            -- Sources disappeared: drop the task, it will be rebuilt when needed.
+            task.assignedTo = nil
+            turtle.systemTaskId = nil
+            turtle.taskState = "idle"
+            turtle.currentPriority = 0
+            for i, t in ipairs(self.state.systemTasks) do
+                if t.id == task.id then
+                    table.remove(self.state.systemTasks, i)
+                    break
+                end
+            end
+            return
+        end
+        self:sendSupplyJob(turtle, {
+            taskId = task.id,
+            kind = "refillChest",
+            item = COAL,
+            moves = moves
+        })
+    elseif task.kind == "distributeFuel" then
+        local from = self.chests:getById(task.fromId)
+        local to = self.chests:getById(task.toId)
+        if not from or not to then return end
+        self:sendSupplyJob(turtle, {
+            taskId = task.id,
+            kind = "distributeFuel",
+            item = COAL,
+            moves = { { from = from.position, to = to.position, amount = task.amount } }
+        })
+    end
+    turtle.taskState = "assigned"
+end
+
+function Scheduler:sendSupplyJob(turtle, job)
+    self.robotnet:sendAssign(turtle.computerId, "supply", "supply", job.taskId, {
+        item = job.item,
+        moves = job.moves or {}
+    })
+end
+
+-- Build moves for a user supply task instance.
+function Scheduler:supplyMoves(instance)
+    local args = instance.args or {}
+    if args.type == "fuel" then
+        -- One-shot balancing run across the fuel network.
+        local moves = {}
+        local plan = self.chests:distributionPlan()
+        for _, move in ipairs(plan) do
+            local from = self.chests:getById(move.from)
+            local to = self.chests:getById(move.to)
+            if from and to then
+                moves[#moves + 1] = { from = from.position, to = to.position, amount = move.amount }
+            end
+        end
+        return { taskId = instance.id, kind = "supply", item = COAL, moves = moves }
+    end
+
+    local destination = {
+        x = tonumber(args.x),
+        y = tonumber(args.y),
+        z = tonumber(args.z)
+    }
+    local moves = {}
+    local need = tonumber(args.count) or 0
+    for _, source in ipairs(self.chests:itemSources(args.item)) do
+        if need <= 0 then break end
+        local amount = math.min(need, source.amount)
+        moves[#moves + 1] = { from = source.position, to = destination, amount = amount }
+        need = need - amount
+    end
+    return { taskId = instance.id, kind = "supply", item = args.item, moves = moves }
+end
+
+-- ---------------------------------------------------------------------------
+-- Reconcile loop
+-- ---------------------------------------------------------------------------
+
+function Scheduler:reconcile()
+    self:rebuild()
+
+    local pending = {}
+    for _, task in ipairs(self.state.systemTasks) do
+        if task.assignedTo == nil then
+            pending[#pending + 1] = { task = task, priority = task.priority, kind = task.kind }
+        end
+    end
+    for _, instance in ipairs(self.taskInstances:getAll()) do
+        if instance.state == "queued" then
+            pending[#pending + 1] = {
+                task = instance,
+                priority = self:userTaskPriority(instance),
+                kind = instance.definitionId,
+                instanceId = instance.id
+            }
+        end
+    end
+
+    table.sort(pending, function(a, b) return a.priority > b.priority end)
+
+    for _, entry in ipairs(pending) do
+        self:assign(entry)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Events
+-- ---------------------------------------------------------------------------
+
+function Scheduler:onHello(turtle)
+    if turtle.role == "boot" then
+        local role = "goTo_worker"
+        for _, task in ipairs(self.state.systemTasks) do
+            if task.assignedTo == nil and task.kind == "refillChest" then
+                role = "supply_worker"
+                break
+            end
+        end
+        self.robotnet:sendReformat(turtle.computerId, role)
+        turtle.role = role
+        turtle.taskState = "reformatting"
+        return
+    end
+
+    local entry = self:entryForTurtle(turtle)
+    if entry then
+        local neededRole = self:roleForKind(entry.kind)
+        if turtle.role ~= neededRole then
+            -- The previous REFORMAT did not land: send it again.
+            self.robotnet:sendReformat(turtle.computerId, neededRole)
+            turtle.role = neededRole
+            turtle.taskState = "reformatting"
+        else
+            self:sendTaskToTurtle(turtle, entry)
+        end
+    else
+        turtle.taskState = "idle"
+    end
+end
+
+function Scheduler:onTaskCompleted(turtle)
+    if turtle.taskId then
+        local instance = self.taskInstances:getById(turtle.taskId)
+        if instance then
+            instance.state = "completed"
+            instance.statusText = "Done"
+        end
+    end
+    if turtle.systemTaskId then
+        local task = self:getSystemTask(turtle.systemTaskId)
+        if task then task.assignedTo = nil end
+    end
+    turtle.taskId = nil
+    turtle.systemTaskId = nil
+    turtle.currentPriority = 0
+    turtle.taskState = "idle"
+    turtle.progress = nil
+    self:reconcile()
+end
+
+function Scheduler:handleFuelRequest(turtle, reason)
+    local chest = turtle.position and self.chests:nearestFuelChest(turtle.position, 1) or nil
+    if chest then
+        local allow = math.min(self.config.fuelTakeLimit, self.chests:coal(chest))
+        self.robotnet:sendFuelAllow(turtle.computerId, true, chest.position, allow, nil, chest.id)
+        turtle.refuelChestId = chest.id
+    else
+        self.robotnet:sendFuelAllow(turtle.computerId, false)
+    end
+end
+
+function Scheduler:handleRefuelResult(turtle, message)
+    if type(message.chestPosition) == "table" then
+        self.chests:takeFuel(message.chestPosition, tonumber(message.taken) or 0)
+    end
+    if not message.success then
+        turtle.waitingAtChestId = message.chestId or turtle.refuelChestId
+    else
+        turtle.waitingAtChestId = nil
+        turtle.refuelChestId = nil
+    end
+    self:reconcile()
+end
+
+function Scheduler:handleRefuelWait(turtle, message)
+    turtle.waitingAtChestId = message.chestId
+    turtle.taskState = "refueling"
+end
+
+function Scheduler:handleNearestChestRequest(turtle)
+    local chest, distance = self.chests:nearestFuelChest(turtle.position, 1)
+    if chest then
+        self.robotnet:sendNearestChest(turtle.computerId, chest.position, distance)
+    end
+end
+
+function Scheduler:handleSupplyResult(turtle, message)
+    if type(message.toPosition) == "table" and type(message.item) == "string" then
+        self.chests:addItems(message.toPosition, message.item, tonumber(message.deposited) or 0)
+    end
+    if type(message.fromPosition) == "table" and type(message.item) == "string" then
+        self.chests:takeItems(message.fromPosition, message.item, tonumber(message.taken) or 0)
+    end
+    self:onTaskCompleted(turtle)
+    if type(message.toPosition) == "table" then
+        self:notifyWaitingRefuelers(message.toPosition)
+    end
+end
+
+-- Wake turtles queued for refuel at a chest once it has coal again.
+function Scheduler:notifyWaitingRefuelers(chestPosition)
+    local chest = self.chests:getByKey(self.chests.positionKey(chestPosition))
+    if not chest then return end
+    local coal = self.chests:coal(chest)
+    if coal <= 0 then return end
+
+    local allow = math.min(self.config.fuelTakeLimit, coal)
+    for _, turtle in pairs(self.state.turtles or {}) do
+        if turtle.waitingAtChestId == chest.id then
+            self.robotnet:sendRetryRefuel(turtle.computerId, chest.position, allow, chest.id)
+            turtle.waitingAtChestId = nil
+        end
+    end
+end
+
+function Scheduler:runLoop()
+    while true do
+        sleep(self.config.schedulerTickSeconds)
+        local ok, err = pcall(self.reconcile, self)
+        if not ok then
+            printError("[scheduler] " .. tostring(err))
+        end
+    end
+end
+
+return Scheduler

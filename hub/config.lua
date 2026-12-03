@@ -19,6 +19,8 @@ return {
     tasksUrl = localConfig.tasksUrl or defaultUrl,
     catalogRefreshSeconds = 300,
 
+    githubBaseUrl = "https://raw.githubusercontent.com/" .. owner .. "/" .. repo .. "/" .. branch,
+
     pingIntervalSeconds = 10,
     offlineAfterSeconds = 1000,
 
@@ -29,5 +31,13 @@ return {
     stateFile = "/CC_RobotNet/data/server-state.db",
     saveIntervalSeconds = 10,
 
-    serverName = "CC_RobotNet Hub"
+    serverName = "CC_RobotNet Hub",
+
+    -- Fuel service.
+    fuelTakeLimit = 100,      -- max coal a turtle may take per refuel trip
+    fuelLowMultiplier = 3,    -- refuel when fuel < multiplier * distance to the nearest chest
+    fuelRefillThreshold = 2,  -- chest counts as empty for refill tasks when < threshold * fuelTakeLimit
+    refuelSuccessFactor = 2,  -- refuel is successful when gained >= factor * fuel spent on the trip
+    schedulerTickSeconds = 5,
+    reviewerScanDelaySeconds = 30
 }

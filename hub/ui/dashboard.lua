@@ -80,6 +80,25 @@ local function positionText(position)
     return string.format("%.0f, %.0f, %.0f", position.x, position.y, position.z)
 end
 
+local KEYPAD_COLS = 3
+local KEYPAD_ROWS = 5
+local KEYPAD = {
+    { "7", "7" }, { "8", "8" }, { "9", "9" },
+    { "4", "4" }, { "5", "5" }, { "6", "6" },
+    { "1", "1" }, { "2", "2" }, { "3", "3" },
+    { "-", "-" }, { "0", "0" }, { ".", "." },
+    { "DEL", "back" }, { "OK", "ok" }, { "X", "cancel" }
+}
+
+local function sortedArgNames(args)
+    local names = {}
+    for name in pairs(args or {}) do
+        names[#names + 1] = name
+    end
+    table.sort(names)
+    return names
+end
+
 function Dashboard.new(config, state, taskCatalog, taskInstances, robotnet)
     local monitor, monitorName = peripheral.find("monitor")
     return setmetatable({
@@ -96,7 +115,16 @@ function Dashboard.new(config, state, taskCatalog, taskInstances, robotnet)
         selectedTurtleId = nil,
         selectedTaskId = nil,
         page = { turtles = 1, tasks = 1 },
-        rowStart = 6
+        rowStart = 6,
+        creating = false,
+        createPhase = "select",
+        createDefinitions = {},
+        createDefinition = nil,
+        createArgNames = {},
+        createArgIndex = 0,
+        createArgs = {},
+        createBuffer = "",
+        createError = nil
     }, Dashboard)
 end
 
@@ -385,12 +413,255 @@ function Dashboard:drawMapPlaceholder()
     self:writeAt(2, 10, "The server is currently saving each turtle's last position.", colors.lightGray, colors.black, self.width - 4)
 end
 
+function Dashboard:drawButton(x, y, w, label, fg, bg)
+    self:writeAt(x, y, string.rep(" ", w), fg, bg, w)
+    self:writeAt(x, y, label, fg, bg, w)
+end
+
+function Dashboard:keypadGeometry()
+    local keyW = math.max(1, math.floor(self.width / KEYPAD_COLS))
+    local top = self.height - KEYPAD_ROWS + 1
+    return keyW, top
+end
+
+function Dashboard:drawKeypad()
+    local keyW, top = self:keypadGeometry()
+    if top < 2 then return end
+
+    for index, key in ipairs(KEYPAD) do
+        local col = (index - 1) % KEYPAD_COLS
+        local row = math.floor((index - 1) / KEYPAD_COLS)
+        local x = col * keyW + 1
+        local y = top + row
+
+        local fg, bg = colors.white, colors.gray
+        if key[2] == "ok" then
+            fg, bg = colors.black, colors.lime
+        elseif key[2] == "cancel" then
+            fg, bg = colors.black, colors.red
+        end
+
+        self:drawButton(x, y, keyW, key[1], fg, bg)
+    end
+end
+
+function Dashboard:keypadKeyAt(x, y)
+    local keyW, top = self:keypadGeometry()
+    if y < top or y >= top + KEYPAD_ROWS then return nil end
+
+    local col = math.floor((x - 1) / keyW)
+    if col < 0 or col >= KEYPAD_COLS then return nil end
+
+    local row = y - top
+    return KEYPAD[row * KEYPAD_COLS + col + 1]
+end
+
+function Dashboard:drawCreate()
+    self:fillRow(1, colors.gray)
+    self:writeAt(2, 1, "CREATE TASK", colors.white, colors.gray, self.width - 3)
+
+    if self.createPhase == "select" then
+        self:drawCreateSelect()
+    else
+        self:drawCreateArgs()
+    end
+
+    self:drawKeypad()
+end
+
+function Dashboard:drawCreateSelect()
+    local _, top = self:keypadGeometry()
+    local bodyEnd = math.max(2, top - 3)
+
+    self:writeAt(2, 3, "Choose a template:", colors.lightGray, colors.black, self.width - 4)
+
+    local y = 4
+    for index, def in ipairs(self.createDefinitions) do
+        if y > bodyEnd then break end
+        self:writeAt(3, y, string.format("%d. %s", index, def.label), colors.white, colors.black, self.width - 5)
+        y = y + 1
+        if def.description and def.description ~= "" and y <= bodyEnd then
+            self:writeAt(5, y, def.description, colors.lightGray, colors.black, self.width - 7)
+            y = y + 1
+        end
+    end
+
+    if #self.createDefinitions == 0 then
+        self:writeAt(3, 5, "No templates available.", colors.red, colors.black, self.width - 5)
+    end
+
+    if self.createError then
+        self:writeAt(2, top - 2, self.createError, colors.red, colors.black, self.width - 4)
+    end
+    self:writeAt(2, top - 1, "Number: " .. self.createBuffer .. "_", colors.lime, colors.black, self.width - 4)
+end
+
+function Dashboard:drawCreateArgs()
+    local _, top = self:keypadGeometry()
+    local def = self.createDefinition
+    local name = self.createArgNames[self.createArgIndex]
+    local argType = def and def.args[name] or "numeric"
+
+    self:writeAt(2, 3, "Template: " .. tostring(def and def.label or ""), colors.white, colors.black, self.width - 4)
+    self:writeAt(2, 4, string.format("Arg %d/%d", self.createArgIndex, #self.createArgNames), colors.lightGray, colors.black, self.width - 4)
+    self:writeAt(2, 5, tostring(name) .. " (" .. tostring(argType) .. ")", colors.white, colors.black, self.width - 4)
+
+    if argType == "boolean" then
+        self:writeAt(2, 7, "1 = true, 0 = false", colors.lightGray, colors.black, self.width - 4)
+    elseif argType == "string" then
+        self:writeAt(2, 7, "Digits only on the touch screen", colors.lightGray, colors.black, self.width - 4)
+    end
+
+    if self.createError then
+        self:writeAt(2, top - 2, self.createError, colors.red, colors.black, self.width - 4)
+    end
+    self:writeAt(2, top - 1, "Value: " .. self.createBuffer .. "_", colors.lime, colors.black, self.width - 4)
+end
+
+function Dashboard:startCreate()
+    local definitions = self.taskCatalog:getTasks()
+    self.creating = true
+    self.createPhase = "select"
+    self.createDefinitions = definitions or {}
+    self.createDefinition = nil
+    self.createArgNames = {}
+    self.createArgIndex = 0
+    self.createArgs = {}
+    self.createBuffer = ""
+    self.createError = nil
+end
+
+function Dashboard:resetCreate()
+    self.creating = false
+    self.activeTab = "tasks"
+    self.selectedTaskId = nil
+    self.createPhase = "select"
+    self.createDefinitions = {}
+    self.createDefinition = nil
+    self.createArgNames = {}
+    self.createArgIndex = 0
+    self.createArgs = {}
+    self.createBuffer = ""
+    self.createError = nil
+end
+
+function Dashboard:parseBuffer(argType)
+    if argType == "numeric" then
+        local value = tonumber(self.createBuffer)
+        if value == nil or value ~= value or value == math.huge or value == -math.huge then
+            return nil, "Enter a valid number"
+        end
+        return value
+    elseif argType == "boolean" then
+        if self.createBuffer == "1" then return true end
+        if self.createBuffer == "0" then return false end
+        return nil, "Enter 1 (true) or 0 (false)"
+    elseif argType == "string" then
+        if self.createBuffer ~= "" then
+            return self.createBuffer
+        end
+        return nil, "Enter a value"
+    end
+    return nil, "Unsupported argument type"
+end
+
+function Dashboard:createConfirm()
+    if self.createPhase == "select" then
+        local number = tonumber(self.createBuffer)
+        if not number or number ~= math.floor(number) or number < 1 or number > #self.createDefinitions then
+            self.createError = "Enter a valid template number"
+            return
+        end
+
+        local def = self.createDefinitions[number]
+        self.createArgNames = sortedArgNames(def.args)
+        if #self.createArgNames == 0 then
+            self.taskInstances:create(def.id, {})
+            self:resetCreate()
+            return
+        end
+
+        self.createDefinition = def
+        self.createPhase = "args"
+        self.createArgIndex = 1
+        self.createArgs = {}
+        self.createBuffer = ""
+        self.createError = nil
+        return
+    end
+
+    local def = self.createDefinition
+    local name = self.createArgNames[self.createArgIndex]
+    local argType = def and def.args[name] or "numeric"
+    local value, err = self:parseBuffer(argType)
+    if err then
+        self.createError = err
+        return
+    end
+
+    self.createArgs[name] = value
+    self.createArgIndex = self.createArgIndex + 1
+    self.createBuffer = ""
+    self.createError = nil
+
+    if self.createArgIndex > #self.createArgNames then
+        self.taskInstances:create(def.id, self.createArgs)
+        self:resetCreate()
+    end
+end
+
+function Dashboard:onCreateTouch(x, y)
+    local key = self:keypadKeyAt(x, y)
+    if not key then return end
+
+    local action = key[2]
+
+    if action == "cancel" then
+        self:resetCreate()
+        return
+    end
+
+    if action == "back" then
+        self.createBuffer = self.createBuffer:sub(1, -2)
+        return
+    end
+
+    if action == "ok" then
+        self:createConfirm()
+        return
+    end
+
+    local ch = key[1]
+    if ch == "-" then
+        if self.createBuffer == "" then
+            self.createBuffer = "-"
+        end
+    elseif ch == "." then
+        if not self.createBuffer:find(".", 1, true) then
+            if self.createBuffer == "" then
+                self.createBuffer = "0."
+            else
+                self.createBuffer = self.createBuffer .. "."
+            end
+        end
+    else
+        self.createBuffer = self.createBuffer .. ch
+    end
+    self.createError = nil
+end
+
 function Dashboard:draw()
     if not self.monitor then return end
     self:updateSize()
     self.monitor.setBackgroundColor(colors.black)
     self.monitor.setTextColor(colors.white)
     self.monitor.clear()
+
+    if self.creating then
+        self:drawCreate()
+        return
+    end
+
     self:drawHeader()
 
     if self.activeTab == "turtles" then
@@ -412,6 +683,11 @@ end
 
 function Dashboard:onTouch(x, y)
     if not x or not y then return end
+
+    if self.creating then
+        self:onCreateTouch(x, y)
+        return
+    end
 
     if y == 2 then
         local third = math.floor(self.width / 3)
@@ -458,11 +734,7 @@ function Dashboard:onTouch(x, y)
         end
 
         if y == 4 and x >= self.width - 23 then
-            self.taskInstances:createFromTerminal()
-            term.clear()
-            term.setCursorPos(1, 1)
-            print("CC_RobotNet Server")
-            print("Task creation finished. Control continues on the monitor.")
+            self:startCreate()
             return
         end
 
@@ -490,7 +762,7 @@ function Dashboard:terminalFallbackLoop()
         print("CC_RobotNet SERVER - no monitor attached")
         print("Turtles: " .. tostring(#getTurtles(self.state)))
         print("Task instances: " .. tostring(#self.taskInstances:getAll()))
-        print("Attach one contiguous Advanced Monitor wall (3x2 recommended).")
+        print("Attach one contiguous Advanced Monitor wall (3x3 recommended).")
         sleep(5)
     end
 end

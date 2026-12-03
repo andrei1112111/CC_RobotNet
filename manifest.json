@@ -1,5 +1,15 @@
 {
   "version": "0.0.1",
   "files": [
+    "hub/startup.lua",
+    "hub/config.lua",
+    "hub/main.lua",
+    
+    "hub/lib/utils.lua",
+    "hub/lib/store.lua",
+    "hub/services/task_catalog.lua",
+    "hub/services/task_instances.lua",
+    "hub/services/fleet.lua",
+    "hub/ui/dashboard.lua"
   ]
 }

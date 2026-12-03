@@ -93,6 +93,10 @@ function Chests:updateReport(computerId, report)
         chest.kind = (firstSlotName == COAL) and "fuel" or "resources"
     end
 
+    local total = 0
+    for _, count in pairs(items) do total = total + count end
+    print("[chests] " .. chest.id .. " report: " .. #(report.slots or {}) .. " slots, first=" .. tostring(firstSlotName))
+
     return chest
 end
 

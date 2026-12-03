@@ -23,6 +23,7 @@ local position = nil
 local chestPosition = nil
 local chestSide = nil
 local lastScanAt = 0
+local pendingScanAt = nil
 local lastHello = 0
 local lastGpsFix = 0
 
@@ -134,9 +135,15 @@ while true do
         end
     end
 
-    if signalOn and chestSide and now() - lastScanAt > SCAN_COOLDOWN then
-        print("Chest opened, waiting " .. tostring(SCAN_DELAY) .. "s...")
-        sleep(SCAN_DELAY)
+    -- Wait SCAN_DELAY seconds after the chest was opened, answering pings the
+    -- whole time (a blocking sleep would get us pruned by the hub).
+    if signalOn and chestSide and not pendingScanAt and now() - lastScanAt > SCAN_COOLDOWN then
+        pendingScanAt = now() + SCAN_DELAY
+        print("Chest opened, scanning in " .. tostring(SCAN_DELAY) .. "s...")
+    end
+
+    if pendingScanAt and now() >= pendingScanAt then
+        pendingScanAt = nil
         scanChest()
         lastScanAt = now()
     end

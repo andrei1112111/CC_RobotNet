@@ -65,4 +65,42 @@ function TaskInstances:create(definitionId, args)
     return instance
 end
 
+-- Delete a task instance and free any turtle working on it.
+function TaskInstances:remove(instanceId)
+    local index = nil
+    for i, task in ipairs(self.state.taskInstances or {}) do
+        if task.id == instanceId then
+            index = i
+            break
+        end
+    end
+    if not index then return false, "Unknown task" end
+
+    table.remove(self.state.taskInstances, index)
+
+    for _, turtle in pairs(self.state.turtles or {}) do
+        if turtle.taskId == instanceId then
+            turtle.taskId = nil
+            turtle.taskState = "idle"
+            turtle.progress = nil
+            turtle.currentPriority = 0
+        end
+    end
+
+    if self.store then self.store:save() end
+    return true
+end
+
+-- Update the arguments and put the task back into the queue.
+function TaskInstances:restart(instanceId, args)
+    local instance = self:getById(instanceId)
+    if not instance then return false, "Unknown task" end
+    instance.args = args or instance.args
+    instance.state = "queued"
+    instance.statusText = "Awaiting worker assignment"
+    instance.createdAt = Utils.now()
+    if self.store then self.store:save() end
+    return true
+end
+
 return TaskInstances

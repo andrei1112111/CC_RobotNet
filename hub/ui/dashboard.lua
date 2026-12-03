@@ -135,6 +135,7 @@ function Dashboard.new(config, state, taskCatalog, taskInstances, robotnet, ches
         createPhase = "select",
         createDefinitions = {},
         createDefinition = nil,
+        createEditInstanceId = nil,
         createArgNames = {},
         createArgIndex = 0,
         createArgs = {},
@@ -358,10 +359,11 @@ function Dashboard:drawTaskList()
         local y = self.rowStart + (index - startIndex)
         local workers, summary = taskSummary(self.state, task, now)
         local args = Utils.safeJson(task.args)
-        self:writeAt(labelX, y, task.label .. " [" .. task.id .. "]", colors.white, colors.black, labelWidth)
+        local failed = task.state == "failed"
+        self:writeAt(labelX, y, task.label .. " [" .. task.id .. "]", failed and colors.red or colors.white, colors.black, labelWidth)
         self:writeAt(argsX, y, args, colors.lightBlue, colors.black, argsWidth)
         self:writeAt(workersX, y, tostring(#workers), colors.white, colors.black, workersWidth)
-        self:writeAt(statusX, y, summary, colors.lightGray, colors.black, statusWidth)
+        self:writeAt(statusX, y, summary, failed and colors.red or colors.lightGray, colors.black, statusWidth)
     end
 
     if #tasks == 0 then
@@ -383,6 +385,8 @@ function Dashboard:drawTaskDetail()
     local now = Utils.now()
     local _, summary = taskSummary(self.state, task, now)
 
+    local failed = task.state == "failed"
+
     self:writeAt(2, 4, "< BACK", colors.cyan, colors.black, 12)
     self:writeAt(16, 4, task.label, colors.white, colors.black, self.width - 17)
     self:writeAt(2, 6, "Task instance ID:", colors.lightGray, colors.black, 24)
@@ -392,7 +396,8 @@ function Dashboard:drawTaskDetail()
     self:writeAt(2, 8, "Description:", colors.lightGray, colors.black, 24)
     self:writeAt(27, 8, task.description or "—", colors.white, colors.black, self.width - 28)
     self:writeAt(2, 9, "Status:", colors.lightGray, colors.black, 24)
-    self:writeAt(27, 9, summary or task.statusText or task.state or "Awaiting worker", colors.white, colors.black, self.width - 28)
+    self:writeAt(27, 9, summary or task.statusText or task.state or "Awaiting worker",
+        failed and colors.red or colors.white, colors.black, self.width - 28)
 
     self:writeAt(2, 11, "Entered arguments:", colors.lightGray, colors.black, self.width - 4)
     local args = Utils.safeJson(task.args)
@@ -409,7 +414,8 @@ function Dashboard:drawTaskDetail()
 
     local workersY = math.min(22, math.max(y + 1, 16))
     self:writeAt(2, workersY, "Workers: " .. tostring(#workers), colors.white, colors.black, self.width - 4)
-    local workerLimit = math.max(0, self.height - workersY - 2)
+    -- Leave the bottom rows free for the action buttons.
+    local workerLimit = math.max(0, self.height - workersY - 3)
     for index = 1, math.min(#workers, workerLimit) do
         local turtle = workers[index]
         local health = self.robotnet:getHealth(turtle, now)
@@ -423,6 +429,9 @@ function Dashboard:drawTaskDetail()
         self:writeAt(2, workersY + index, "●", dotColor, colors.black, 1)
         self:writeAt(4, workersY + index, text, colors.white, colors.black, self.width - 5)
     end
+
+    self:drawButton(2, self.height, 12, "DELETE", colors.black, colors.red)
+    self:drawButton(15, self.height, 16, "EDIT & RESTART", colors.black, colors.lime)
 end
 
 function Dashboard:drawMapPlaceholder()
@@ -524,19 +533,21 @@ end
 
 function Dashboard:keypadGeometry()
     local keyW = math.max(1, math.floor(self.width / KEYPAD_COLS))
-    local top = self.height - KEYPAD_ROWS + 1
-    return keyW, top
+    -- Bigger tap targets: two rows per key when the monitor is tall enough.
+    local keyH = self.height >= 20 and 2 or 1
+    local top = self.height - KEYPAD_ROWS * keyH + 1
+    return keyW, keyH, top
 end
 
 function Dashboard:drawKeypad()
-    local keyW, top = self:keypadGeometry()
+    local keyW, keyH, top = self:keypadGeometry()
     if top < 2 then return end
 
     for index, key in ipairs(KEYPAD) do
         local col = (index - 1) % KEYPAD_COLS
         local row = math.floor((index - 1) / KEYPAD_COLS)
         local x = col * keyW + 1
-        local y = top + row
+        local y = top + row * keyH
 
         local fg, bg = colors.white, colors.gray
         if key[2] == "ok" then
@@ -545,24 +556,29 @@ function Dashboard:drawKeypad()
             fg, bg = colors.black, colors.red
         end
 
-        self:drawButton(x, y, keyW, key[1], fg, bg)
+        -- Fill every row of the key with its colour, label on the first row.
+        for dy = 0, keyH - 1 do
+            self:writeAt(x, y + dy, string.rep(" ", keyW), fg, bg, keyW)
+        end
+        self:writeAt(x, y, key[1], fg, bg, keyW)
     end
 end
 
 function Dashboard:keypadKeyAt(x, y)
-    local keyW, top = self:keypadGeometry()
-    if y < top or y >= top + KEYPAD_ROWS then return nil end
+    local keyW, keyH, top = self:keypadGeometry()
+    local total = KEYPAD_ROWS * keyH
+    if y < top or y >= top + total then return nil end
 
     local col = math.floor((x - 1) / keyW)
     if col < 0 or col >= KEYPAD_COLS then return nil end
 
-    local row = y - top
+    local row = math.floor((y - top) / keyH)
     return KEYPAD[row * KEYPAD_COLS + col + 1]
 end
 
 function Dashboard:drawCreate()
     self:fillRow(1, colors.gray)
-    self:writeAt(2, 1, "CREATE TASK", colors.white, colors.gray, self.width - 3)
+    self:writeAt(2, 1, self.createEditInstanceId and "EDIT TASK" or "CREATE TASK", colors.white, colors.gray, self.width - 3)
 
     if self.createPhase == "select" then
         self:drawCreateSelect()
@@ -574,7 +590,7 @@ function Dashboard:drawCreate()
 end
 
 function Dashboard:drawCreateSelect()
-    local _, top = self:keypadGeometry()
+    local _, _, top = self:keypadGeometry()
     local bodyEnd = math.max(2, top - 3)
 
     self:writeAt(2, 3, "Choose a template:", colors.lightGray, colors.black, self.width - 4)
@@ -601,7 +617,7 @@ function Dashboard:drawCreateSelect()
 end
 
 function Dashboard:drawCreateArgs()
-    local _, top = self:keypadGeometry()
+    local _, _, top = self:keypadGeometry()
     local def = self.createDefinition
     local name = self.createArgNames[self.createArgIndex]
     local argType = def and def.args[name] or "numeric"
@@ -656,11 +672,54 @@ function Dashboard:startCreate()
     self.createPhase = "select"
     self.createDefinitions = definitions or {}
     self.createDefinition = nil
+    self.createEditInstanceId = nil
     self.createArgNames = {}
     self.createArgIndex = 0
     self.createArgs = {}
     self.createBuffer = ""
     self.createError = nil
+end
+
+-- Start editing an existing task: same entry flow, fields pre-filled with
+-- the current arguments.
+function Dashboard:startEdit(instance)
+    local def = self.taskCatalog:getById(instance.definitionId)
+    if not def then return end
+
+    self.creating = true
+    self.createPhase = "args"
+    self.createDefinitions = {}
+    self.createDefinition = def
+    self.createEditInstanceId = instance.id
+    if def.id == "supply" then
+        self.createArgNames = { "priority", "type", "item", "count", "x", "y", "z" }
+    else
+        self.createArgNames = sortedArgNames(def.args)
+    end
+    self.createArgIndex = 1
+    self.createArgs = {}
+    self.createBuffer = ""
+    self.createError = nil
+    self.createBuffer = self:editBufferFor(instance, self.createArgNames[1])
+end
+
+function Dashboard:editBufferFor(instance, name)
+    local args = instance.args or {}
+    if self.createDefinition and self.createDefinition.id == "supply" then
+        if name == "type" then
+            return args.type == "fuel" and "1" or "2"
+        elseif name == "item" then
+            if args.type == "resources" and args.item then
+                local resources = self.chests:resourceList()
+                for i, resource in ipairs(resources) do
+                    if resource.name == args.item then return tostring(i) end
+                end
+            end
+            return ""
+        end
+    end
+    local value = args[name]
+    return value ~= nil and tostring(value) or ""
 end
 
 function Dashboard:resetCreate()
@@ -670,6 +729,7 @@ function Dashboard:resetCreate()
     self.createPhase = "select"
     self.createDefinitions = {}
     self.createDefinition = nil
+    self.createEditInstanceId = nil
     self.createArgNames = {}
     self.createArgIndex = 0
     self.createArgs = {}
@@ -742,7 +802,17 @@ function Dashboard:createConfirm()
     self.createBuffer = ""
     self.createError = nil
 
+    -- Editing: pre-fill the next field with its current value.
+    if self.createEditInstanceId then
+        local instance = self.taskInstances:getById(self.createEditInstanceId)
+        local nextName = self.createArgNames[self.createArgIndex]
+        if instance and nextName then
+            self.createBuffer = self:editBufferFor(instance, nextName)
+        end
+    end
+
     if self.createArgIndex > #self.createArgNames then
+        local finalArgs = self.createArgs
         if def.id == "supply" then
             local resolved, resolveError = self:resolveSupplyArgs(self.createArgs)
             if resolveError then
@@ -750,11 +820,21 @@ function Dashboard:createConfirm()
                 -- Let the user fix the amount (or the resource number).
                 self.createArgIndex = indexOf(self.createArgNames, "count") or #self.createArgNames
                 self.createBuffer = ""
+                if self.createEditInstanceId then
+                    local instance = self.taskInstances:getById(self.createEditInstanceId)
+                    if instance then
+                        self.createBuffer = self:editBufferFor(instance, self.createArgNames[self.createArgIndex])
+                    end
+                end
                 return
             end
-            self.taskInstances:create(def.id, resolved)
+            finalArgs = resolved
+        end
+
+        if self.createEditInstanceId then
+            self.taskInstances:restart(self.createEditInstanceId, finalArgs)
         else
-            self.taskInstances:create(def.id, self.createArgs)
+            self.taskInstances:create(def.id, finalArgs)
         end
         self:resetCreate()
     end
@@ -919,6 +999,30 @@ function Dashboard:onTouch(x, y)
         if self.selectedTaskId then
             if y == 4 and x <= 14 then
                 self.selectedTaskId = nil
+                return
+            end
+            if y == self.height then
+                if x <= 14 then
+                    -- Delete the task and cancel it on every worker.
+                    local instance = self.taskInstances:getById(self.selectedTaskId)
+                    if instance then
+                        for _, turtle in pairs(self.state.turtles or {}) do
+                            if turtle.taskId == instance.id then
+                                self.robotnet:sendCancel(turtle.computerId)
+                            end
+                        end
+                        self.taskInstances:remove(instance.id)
+                    end
+                    self.selectedTaskId = nil
+                    return
+                elseif x <= 31 then
+                    -- Edit the arguments and requeue.
+                    local instance = self.taskInstances:getById(self.selectedTaskId)
+                    if instance then
+                        self:startEdit(instance)
+                    end
+                    return
+                end
             end
             return
         end

@@ -225,6 +225,8 @@ function CC_RobotNet:handleMessage(computerId, message)
 
         if message.taskState == "completed" and self.scheduler then
             self.scheduler:onTaskCompleted(turtle)
+        elseif message.taskState == "failed" and self.scheduler then
+            self.scheduler:onTaskFailed(turtle, message.statusText)
         end
         return
     end
@@ -336,6 +338,12 @@ function CC_RobotNet:sendRetryRefuel(computerId, position, limit, chestId)
         position = position,
         limit = limit,
         chestId = chestId
+    }, self.config.protocol)
+end
+
+function CC_RobotNet:sendCancel(computerId)
+    rednet.send(computerId, {
+        type = "CANCEL_TASK"
     }, self.config.protocol)
 end
 

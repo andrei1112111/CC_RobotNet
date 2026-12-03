@@ -445,6 +445,25 @@ function Scheduler:onTaskCompleted(turtle)
     self:reconcile()
 end
 
+function Scheduler:onTaskFailed(turtle, statusText)
+    if turtle.taskId then
+        local instance = self.taskInstances:getById(turtle.taskId)
+        if instance then
+            instance.state = "failed"
+            instance.statusText = statusText or "Failed"
+        end
+    end
+    if turtle.systemTaskId then
+        local task = self:getSystemTask(turtle.systemTaskId)
+        if task then task.assignedTo = nil end
+    end
+    turtle.taskId = nil
+    turtle.systemTaskId = nil
+    turtle.currentPriority = 0
+    turtle.taskState = "idle"
+    turtle.progress = nil
+end
+
 function Scheduler:handleFuelRequest(turtle, reason)
     local chest = turtle.position and self.chests:nearestFuelChest(turtle.position, 1) or nil
     if chest then
@@ -488,7 +507,11 @@ function Scheduler:handleSupplyResult(turtle, message)
     if type(message.fromPosition) == "table" and type(message.item) == "string" then
         self.chests:takeItems(message.fromPosition, message.item, tonumber(message.taken) or 0)
     end
-    self:onTaskCompleted(turtle)
+    if message.failed then
+        self:onTaskFailed(turtle, message.reason or "Failed")
+    else
+        self:onTaskCompleted(turtle)
+    end
     if type(message.toPosition) == "table" then
         self:notifyWaitingRefuelers(message.toPosition)
     end

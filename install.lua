@@ -83,4 +83,4 @@ print("A startup.lua was set up at the computer root.")
 write("Press enter to launch CC_RobotNet: ")
 read()
 
-shell.run("/fleet/hub/startup.lua")
+shell.run("/CC_RobotNet/hub/startup.lua")

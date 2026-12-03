@@ -48,34 +48,49 @@ local waitChestId = nil
 local waitChestPosition = nil
 local waitReported = false
 
--- Loop detection: abort the job when the turtle keeps moving between already
--- visited cells without reaching new ground.
-local visitedCells = {}
-local movesSinceNewCell = 0
-local lastCellKey = nil
+-- Loop detection: a cycle of length n < 10 repeated twice in the recent
+-- movement history means the turtle is stuck in a loop. The history resets
+-- when a new job, a job move, or a refuel trip starts.
+local MAX_CYCLE = 10
+local HISTORY_SIZE = 40
+local positionHistory = {}
+local historyCount = 0
+local justClimbed = false
 
 local function cellKey(p)
     return string.format("%d,%d,%d", p.x, p.y, p.z)
 end
 
 local function resetNavigation()
-    visitedCells = {}
-    movesSinceNewCell = 0
-    lastCellKey = nil
+    positionHistory = {}
+    historyCount = 0
+    justClimbed = false
 end
 
-local function trackPosition()
+local function recordPosition()
     if not position then return end
-    local key = cellKey(position)
-    if key ~= lastCellKey then
-        lastCellKey = key
-        if not visitedCells[key] then
-            visitedCells[key] = true
-            movesSinceNewCell = 0
-        else
-            movesSinceNewCell = movesSinceNewCell + 1
+    historyCount = historyCount + 1
+    positionHistory[((historyCount - 1) % HISTORY_SIZE) + 1] = cellKey(position)
+end
+
+local function detectLoop()
+    if historyCount < 4 then return false end
+    local function at(i)
+        return positionHistory[((historyCount - i) % HISTORY_SIZE) + 1]
+    end
+    for n = 2, MAX_CYCLE - 1 do
+        if historyCount >= 2 * n then
+            local match = true
+            for i = 1, n do
+                if at(i) ~= at(i + n) then
+                    match = false
+                    break
+                end
+            end
+            if match then return true end
         end
     end
+    return false
 end
 
 local lastTelemetry = 0
@@ -168,14 +183,11 @@ local function approachCell(target)
     return candidates[1]
 end
 
-local function stepToward(target)
+-- One step toward the target: hug the ground, climb only to bypass obstacles,
+-- never break blocks.
+local function tryHorizontal(target)
     local dx = target.x - position.x
     local dz = target.z - position.z
-
-    if position.y > target.y then
-        if not turtle.detectDown() and moveDown() then return true end
-    end
-
     local axes
     if math.abs(dx) >= math.abs(dz) then
         axes = { { dx, 0 }, { 0, dz } }
@@ -191,11 +203,34 @@ local function stepToward(target)
             end
         end
     end
+    return false
+end
 
-    if not turtle.detectUp() and position.y < target.y + MAX_LIFT then
-        if moveUp() then return true end
+local function stepToward(target)
+    -- 1) Ground hugging: descend toward the target height when we are above
+    --    it and not in the middle of a climb bypass.
+    if not justClimbed and position.y > target.y then
+        if not turtle.detectDown() and moveDown() then return true end
     end
 
+    -- 2) Horizontal progress toward the target.
+    if tryHorizontal(target) then
+        justClimbed = false
+        return true
+    end
+
+    -- 3) Blocked: climb over the obstacle (limited lift). Keep climbing until
+    --    horizontal movement is possible again, so the turtle does not jump
+    --    up and immediately fall back down.
+    if not turtle.detectUp() and position.y < target.y + MAX_LIFT then
+        if moveUp() then
+            justClimbed = true
+            return true
+        end
+    end
+    justClimbed = false
+
+    -- 4) Sideways detour at the same level.
     local perp = { { facing.z, -facing.x }, { -facing.z, facing.x } }
     for _, dir in ipairs(perp) do
         if face(dir[1], dir[2]) and not turtle.detect() then
@@ -203,6 +238,7 @@ local function stepToward(target)
         end
     end
 
+    -- 5) Descend while above the target.
     if position.y > target.y and not turtle.detectDown() then
         if moveDown() then return true end
     end
@@ -462,7 +498,7 @@ local function refuelStep()
             refuel.stuck = 0
         end
 
-        if refuel.stuck > 60 or movesSinceNewCell > 150 then
+        if refuel.stuck > 60 or detectLoop() then
             sendToServer({
                 type = "REFUEL_RESULT",
                 success = false,
@@ -593,6 +629,7 @@ local function jobStep()
             job.lastFrom = move.from
             jobPhase = "deliver"
             stuckCounter = 0
+            resetNavigation()
             statusText = "Delivering " .. tostring(job.item)
         else
             if not stepToward(target) then
@@ -600,7 +637,7 @@ local function jobStep()
             else
                 stuckCounter = 0
             end
-            if stuckCounter > 60 or movesSinceNewCell > 150 then
+            if stuckCounter > 60 or detectLoop() then
                 abortJob(stuckCounter > 60 and "Stuck" or "Looped")
             end
         end
@@ -622,6 +659,7 @@ local function jobStep()
             job.moveIndex = job.moveIndex + 1
             jobPhase = "collect"
             stuckCounter = 0
+            resetNavigation()
             statusText = "Collecting " .. tostring(job.item)
         else
             if not stepToward(target) then
@@ -629,7 +667,7 @@ local function jobStep()
             else
                 stuckCounter = 0
             end
-            if stuckCounter > 60 or movesSinceNewCell > 150 then
+            if stuckCounter > 60 or detectLoop() then
                 abortJob(stuckCounter > 60 and "Stuck" or "Looped")
             end
         end
@@ -714,7 +752,7 @@ while true do
     end
 
     workStep()
-    trackPosition()
+    recordPosition()
 
     if now() - lastTelemetry > 5 then
         sendTelemetry()

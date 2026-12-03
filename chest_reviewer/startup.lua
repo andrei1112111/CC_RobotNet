@@ -42,7 +42,7 @@ end
 local function findChest()
     for _, side in ipairs({ "bottom", "top", "front", "left", "right", "back" }) do
         local t = peripheral.getType(side)
-        if t == "minecraft:chest" or t == "inventory" then
+        if t == "minecraft:trapped_chest"then
             return side
         end
     end
@@ -103,7 +103,7 @@ print("CC_RobotNet chest_reviewer")
 
 chestSide = findChest()
 if not chestSide then
-    printError("No chest found. Place the turtle on a trapped chest.")
+    printError("No minecraft:trapped_chest found. Place the turtle on a trapped chest.")
 end
 
 position = gpsLocate(5)

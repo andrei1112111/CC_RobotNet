@@ -123,12 +123,18 @@ end
 
 while true do
     -- Redstone: the trapped chest powers us when a player opens it.
-    local signal = 0
+    -- Turtle redstone input may be a number (0-15) or a boolean (true/false).
+    local signalOn = false
     if chestSide then
-        signal = redstone.getInput(chestSide) or 0
+        local signal = redstone.getInput(chestSide) or 0
+        if type(signal) == "number" then
+            signalOn = signal > 0
+        elseif signal == true then
+            signalOn = true
+        end
     end
 
-    if signal > 0 and chestSide and now() - lastScanAt > SCAN_COOLDOWN then
+    if signalOn and chestSide and now() - lastScanAt > SCAN_COOLDOWN then
         print("Chest opened, waiting " .. tostring(SCAN_DELAY) .. "s...")
         sleep(SCAN_DELAY)
         scanChest()

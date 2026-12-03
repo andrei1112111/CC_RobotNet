@@ -4,7 +4,6 @@
     "hub/startup.lua",
     "hub/config.lua",
     "hub/main.lua",
-    
     "hub/lib/utils.lua",
     "hub/lib/store.lua",
     "hub/services/task_catalog.lua",

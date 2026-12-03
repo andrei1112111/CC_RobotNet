@@ -447,9 +447,9 @@ function Dashboard:drawChestList()
     self:writeAt(2, 4, "Chests: " .. tostring(#chests) .. "  Fuel: " .. tostring(totalFuel), colors.white, colors.black, math.max(1, self.width - 25))
 
     self:fillRow(5, colors.gray)
-    self:writeAt(2, 5, "Kind", colors.white, colors.gray, 12)
-    self:writeAt(15, 5, "Coal", colors.white, colors.gray, 8)
-    self:writeAt(24, 5, "Position", colors.white, colors.gray, math.max(1, self.width - 25))
+    self:writeAt(2, 5, "Name / kind", colors.white, colors.gray, 14)
+    self:writeAt(17, 5, "Coal", colors.white, colors.gray, 8)
+    self:writeAt(26, 5, "Position", colors.white, colors.gray, math.max(1, self.width - 26))
 
     local rowsPerPage = math.max(1, self.height - self.rowStart - 1)
     local page = self.page.chests or 1
@@ -461,9 +461,9 @@ function Dashboard:drawChestList()
         local y = self.rowStart + (index - startIndex)
         local kind = self.chests:effectiveKind(chest)
         local kindColor = kind == "fuel" and colors.orange or colors.lightBlue
-        self:writeAt(2, y, kind, kindColor, colors.black, 12)
-        self:writeAt(15, y, tostring(self.chests:coal(chest)), colors.white, colors.black, 8)
-        self:writeAt(24, y, positionText(chest.position), colors.lightGray, colors.black, math.max(1, self.width - 25))
+        self:writeAt(2, y, chest.name or chest.id, kindColor, colors.black, 14)
+        self:writeAt(17, y, tostring(self.chests:coal(chest)), colors.white, colors.black, 8)
+        self:writeAt(26, y, positionText(chest.position), colors.lightGray, colors.black, math.max(1, self.width - 26))
     end
 
     if #chests == 0 then
@@ -483,7 +483,7 @@ function Dashboard:drawChestDetail()
 
     local kind = self.chests:effectiveKind(chest)
     self:writeAt(2, 4, "< BACK", colors.cyan, colors.black, 12)
-    self:writeAt(16, 4, chest.id, colors.white, colors.black, self.width - 17)
+    self:writeAt(16, 4, chest.name or chest.id, colors.white, colors.black, self.width - 17)
     self:writeAt(2, 5, "Type: " .. kind, kind == "fuel" and colors.orange or colors.lightBlue, colors.black, self.width - 4)
     self:writeAt(2, 6, "Position: " .. positionText(chest.position), colors.white, colors.black, self.width - 4)
 

@@ -16,8 +16,9 @@ local function openModems()
     end
 end
 openModems()
--- Unique per computer: two reviewers would collide on a shared hostname.
-pcall(rednet.host, protocol, "CC_RobotNet-reviewer-" .. tostring(os.getComputerID()))
+-- One host per chest: the turtle's label (the chest name) when set, else the
+-- computer id. pcall keeps a duplicate name from crashing the turtle.
+pcall(rednet.host, protocol, "CC_RobotNet-reviewer-" .. tostring(os.getComputerLabel() or os.getComputerID()))
 
 local serverId = nil
 local position = nil
@@ -85,6 +86,7 @@ local function scanChest()
     local report = {
         type = "CHEST_REPORT",
         role = role,
+        name = os.getComputerLabel() or nil,
         position = position,
         chestPosition = chestPosition,
         firstSlotName = firstSlotName,

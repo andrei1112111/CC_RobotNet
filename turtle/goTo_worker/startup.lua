@@ -21,8 +21,8 @@ local function openModems()
     end
 end
 openModems()
--- Unique per computer: several workers share the network.
-pcall(rednet.host, protocol, "CC_RobotNet-worker-" .. tostring(os.getComputerID()))
+-- One host per turtle: the label when set, else the computer id.
+pcall(rednet.host, protocol, "CC_RobotNet-worker-" .. tostring(os.getComputerLabel() or os.getComputerID()))
 
 -- ---------------------------------------------------------------------------
 -- State

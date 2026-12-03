@@ -16,8 +16,8 @@ local function openModems()
 end
 
 openModems()
--- Unique per computer: several boot workers share the network.
-pcall(rednet.host, protocol, "CC_RobotNet-boot-" .. tostring(os.getComputerID()))
+-- One host per turtle: the label when set, else the computer id.
+pcall(rednet.host, protocol, "CC_RobotNet-boot-" .. tostring(os.getComputerLabel() or os.getComputerID()))
 
 local serverId = nil
 local lastHello = 0

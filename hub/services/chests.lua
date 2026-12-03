@@ -47,7 +47,7 @@ function Chests:coal(chest)
     return tonumber((chest.items or {})[COAL]) or 0
 end
 
-function Chests:register(computerId, position, chestPosition)
+function Chests:register(computerId, position, chestPosition, name)
     local key = Chests.positionKey(chestPosition) or Chests.positionKey(position)
     if not key then return nil end
 
@@ -57,6 +57,7 @@ function Chests:register(computerId, position, chestPosition)
         self.state.nextChestNumber = number + 1
         chest = {
             id = string.format("chest-%06d", number),
+            name = type(name) == "string" and name ~= "" and name or nil,
             position = chestPosition or position,
             kind = "resources",
             kindManual = nil,
@@ -68,11 +69,14 @@ function Chests:register(computerId, position, chestPosition)
         self.state.chests[key] = chest
     end
     chest.reviewerId = computerId
+    if type(name) == "string" and name ~= "" then
+        chest.name = name
+    end
     return chest
 end
 
 function Chests:updateReport(computerId, report)
-    local chest = self:register(computerId, report.position, report.chestPosition)
+    local chest = self:register(computerId, report.position, report.chestPosition, report.name)
     if not chest then return nil end
 
     local items = {}

@@ -115,7 +115,7 @@ function CC_RobotNet:handleMessage(computerId, message)
         if turtle.role == "chest_reviewer" then
             -- Reviewers are not part of the worker fleet; register the chest.
             if self.chests then
-                self.chests:register(computerId, message.position, message.chestPosition)
+                self.chests:register(computerId, message.position, message.chestPosition, message.name)
             end
         elseif self.scheduler then
             self.scheduler:onHello(turtle)

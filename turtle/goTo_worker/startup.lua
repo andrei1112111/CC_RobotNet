@@ -759,11 +759,13 @@ while true do
     end
 
     -- Periodic GPS re-fix to correct drift, and facing calibration retry.
+    -- The timestamp updates even on failure: without a fix, hammering
+    -- gps.locate would block the receiver and swallow incoming messages.
     if now() - lastGpsFix > 30 then
+        lastGpsFix = now()
         local fix = gpsLocate(3)
         if fix then
             position = fix
-            lastGpsFix = now()
         end
         if not facingKnown then
             calibrateFacing()

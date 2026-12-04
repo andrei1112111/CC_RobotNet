@@ -161,8 +161,11 @@ while true do
         end
     end
 
-    -- Keep the registration fresh and the GPS position up to date.
+    -- Keep the registration fresh and the GPS position up to date. The
+    -- timestamp updates even on failure, so gps.locate does not run every
+    -- loop and swallow incoming messages.
     if now() - lastGpsFix > 60 then
+        lastGpsFix = now()
         local fix = gpsLocate(3)
         if fix then
             position = fix
@@ -171,7 +174,6 @@ while true do
             elseif chestSide == "top" then
                 chestPosition = { x = position.x, y = position.y + 1, z = position.z }
             end
-            lastGpsFix = now()
         end
     end
 

@@ -19,7 +19,7 @@ local scheduler = Scheduler.new(CONFIG, state, robotnet, chests, taskInstances)
 local floppy = Floppy.new(CONFIG)
 robotnet.chests = chests
 robotnet.scheduler = scheduler
-local dashboard = Dashboard.new(CONFIG, state, catalog, taskInstances, robotnet, chests, floppy)
+local dashboard = Dashboard.new(CONFIG, state, catalog, taskInstances, robotnet, chests, floppy, scheduler)
 
 local function printBanner()
     term.clear()

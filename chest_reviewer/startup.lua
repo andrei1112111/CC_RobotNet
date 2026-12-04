@@ -7,6 +7,7 @@ local protocol = "CC_RobotNet"
 local role = "chest_reviewer"
 local SCAN_DELAY = 10      -- wait after the chest was opened
 local SCAN_COOLDOWN = 10   -- do not scan more often than this
+local SCAN_INTERVAL = 10   -- periodic report: keep the hub's view fresh
 
 local function openModems()
     for _, side in ipairs(peripheral.getNames()) do
@@ -147,6 +148,13 @@ while true do
 
     if pendingScanAt and now() >= pendingScanAt then
         pendingScanAt = nil
+        scanChest()
+        lastScanAt = now()
+    end
+
+    -- Periodic report: every SCAN_INTERVAL seconds, even when nobody opens
+    -- the chest, so the hub always knows the current contents.
+    if chestSide and now() - lastScanAt > SCAN_INTERVAL then
         scanChest()
         lastScanAt = now()
     end

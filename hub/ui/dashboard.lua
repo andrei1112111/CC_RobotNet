@@ -486,8 +486,8 @@ function Dashboard:drawChestList()
 
     self:fillRow(5, colors.gray)
     self:writeAt(2, 5, "Name / kind", colors.white, colors.gray, 14)
-    self:writeAt(17, 5, "Coal", colors.white, colors.gray, 8)
-    self:writeAt(26, 5, "Position", colors.white, colors.gray, math.max(1, self.width - 26))
+    self:writeAt(17, 5, "Coal/items", colors.white, colors.gray, 10)
+    self:writeAt(28, 5, "Position", colors.white, colors.gray, math.max(1, self.width - 28))
 
     local rowsPerPage = math.max(1, self.height - self.rowStart - 1)
     local page = self.page.chests or 1
@@ -499,9 +499,16 @@ function Dashboard:drawChestList()
         local y = self.rowStart + (index - startIndex)
         local kind = self.chests:effectiveKind(chest)
         local kindColor = kind == "fuel" and colors.orange or colors.lightBlue
+        local store = self.chests:coal(chest)
+        if kind == "resources" then
+            store = 0
+            for _, count in pairs(chest.items or {}) do
+                store = store + (tonumber(count) or 0)
+            end
+        end
         self:writeAt(2, y, chest.name or chest.id, kindColor, colors.black, 14)
-        self:writeAt(17, y, tostring(self.chests:coal(chest)), colors.white, colors.black, 8)
-        self:writeAt(26, y, positionText(chest.position), colors.lightGray, colors.black, math.max(1, self.width - 26))
+        self:writeAt(17, y, tostring(store), colors.white, colors.black, 10)
+        self:writeAt(28, y, positionText(chest.position), colors.lightGray, colors.black, math.max(1, self.width - 28))
     end
 
     if #chests == 0 then

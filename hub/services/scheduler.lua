@@ -35,28 +35,70 @@ end
 -- ---------------------------------------------------------------------------
 
 -- Remove stale tasks and create newly needed ones (refill / distribution).
+-- The plan is built on projected coal counts that include in-flight moves,
+-- so the fleet settles instead of shuttling coal back and forth.
 function Scheduler:rebuild()
     local tasks = self.state.systemTasks
     local refillThreshold = self.config.fuelTakeLimit * self.config.fuelRefillThreshold
 
-    local wanted = {}
-
-    -- Refill: fuel chests that are running low (priority 10). Only when
-    -- another chest has coal to share.
+    -- Projected coal per fuel chest: the last known count plus the moves of
+    -- tasks that are already being executed.
+    local projected = {}
     for _, chest in pairs(self.state.chests) do
         if self.chests:effectiveKind(chest) == "fuel" then
-            if self.chests:coal(chest) < refillThreshold and #self.chests:fuelSources(chest.id) > 0 then
-                wanted[#wanted + 1] = {
-                    kind = "refillChest",
-                    chestId = chest.id,
-                    priority = REFILL_PRIORITY
-                }
+            projected[chest.id] = self.chests:coal(chest)
+        end
+    end
+    for _, task in ipairs(tasks) do
+        if task.assignedTo then
+            for _, move in ipairs(task.moves or {}) do
+                projected[move.fromId] = (projected[move.fromId] or 0) - (move.amount or 0)
+                projected[move.toId] = (projected[move.toId] or 0) + (move.amount or 0)
             end
         end
     end
 
-    -- Distribution: balance coal between fuel chests (priority 3).
-    local plan = self.chests:distributionPlan()
+    local wanted = {}
+
+    -- Refill: an almost-empty chest takes up to fuelTakeLimit from the
+    -- richest chests, each source keeping at least the threshold itself.
+    for _, chest in pairs(self.state.chests) do
+        if self.chests:effectiveKind(chest) == "fuel" then
+            local shortfall = refillThreshold - (projected[chest.id] or 0)
+            if shortfall > 0 then
+                local moves = {}
+                local need = math.min(self.config.fuelTakeLimit, shortfall)
+                for _, source in ipairs(self.chests:fuelSources(chest.id)) do
+                    if need <= 0 then break end
+                    local surplus = (projected[source.id] or 0) - refillThreshold
+                    if surplus > 0 then
+                        local amount = math.min(need, surplus)
+                        moves[#moves + 1] = {
+                            fromId = source.id,
+                            from = source.position,
+                            toId = chest.id,
+                            to = chest.position,
+                            amount = amount
+                        }
+                        projected[source.id] = projected[source.id] - amount
+                        projected[chest.id] = projected[chest.id] + amount
+                        need = need - amount
+                    end
+                end
+                if #moves > 0 then
+                    wanted[#wanted + 1] = {
+                        kind = "refillChest",
+                        chestId = chest.id,
+                        priority = REFILL_PRIORITY,
+                        moves = moves
+                    }
+                end
+            end
+        end
+    end
+
+    -- Distribution: balance the projected counts (priority 3).
+    local plan = self.chests:distributionPlan(projected)
     for _, move in ipairs(plan) do
         wanted[#wanted + 1] = {
             kind = "distributeFuel",
@@ -105,6 +147,7 @@ function Scheduler:rebuild()
                 fromId = wish.fromId,
                 toId = wish.toId,
                 amount = wish.amount,
+                moves = wish.moves,
                 assignedTo = nil,
                 createdAt = Utils.now()
             }
@@ -278,13 +321,9 @@ function Scheduler:sendTaskToTurtle(turtle, entry)
     if task.kind == "refillChest" then
         local chest = self.chests:getById(task.chestId)
         if not chest then return end
-        local need = self.config.fuelTakeLimit
         local moves = {}
-        for _, source in ipairs(self.chests:fuelSources(chest.id)) do
-            if need <= 0 then break end
-            local amount = math.min(need, source.amount)
-            moves[#moves + 1] = { from = source.position, to = chest.position, amount = amount }
-            need = need - amount
+        for _, move in ipairs(task.moves or {}) do
+            moves[#moves + 1] = { from = move.from, to = move.to, amount = move.amount }
         end
         if #moves == 0 then
             -- Sources disappeared: drop the task, it will be rebuilt when needed.

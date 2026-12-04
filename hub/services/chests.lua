@@ -202,14 +202,16 @@ function Chests:resourceList()
 end
 
 -- Plan to balance coal between fuel chests: list of {from, to, amount} moves.
-function Chests:distributionPlan()
+-- `projected` (optional): map chestId -> coal count that already includes
+-- in-flight moves, so the plan does not create ping-pong work.
+function Chests:distributionPlan(projected)
     local chests = self:getFuelChests()
     if #chests < 2 then return {} end
 
     local entries = {}
     local total = 0
     for _, chest in ipairs(chests) do
-        local coal = self:coal(chest)
+        local coal = projected and (projected[chest.id] or 0) or self:coal(chest)
         entries[#entries + 1] = { id = chest.id, coal = coal }
         total = total + coal
     end
@@ -228,7 +230,7 @@ function Chests:distributionPlan()
         if (rich.coal - average) < 8 or (average - poor.coal) < 8 then break end
 
         local amount = math.floor(math.min(rich.coal - average, average - poor.coal))
-        if amount <= 0 then break end
+        if amount < 16 then break end
 
         moves[#moves + 1] = { from = rich.id, to = poor.id, amount = amount }
         rich.coal = rich.coal - amount
@@ -243,7 +245,7 @@ function Chests:fuelSources(excludeId)
     local list = {}
     for _, chest in pairs(self.state.chests or {}) do
         if chest.id ~= excludeId and self:effectiveKind(chest) == "fuel" and self:coal(chest) > 0 then
-            list[#list + 1] = { position = chest.position, amount = self:coal(chest) }
+            list[#list + 1] = { id = chest.id, position = chest.position, amount = self:coal(chest) }
         end
     end
     table.sort(list, function(a, b) return a.amount > b.amount end)

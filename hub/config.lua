@@ -36,8 +36,9 @@ return {
     -- Fuel service.
     fuelTakeLimit = 100,      -- max coal a turtle may take per refuel trip
     fuelLowMultiplier = 3,    -- refuel when fuel < multiplier * distance to the nearest chest
-    fuelRefillThreshold = 2,  -- chest counts as empty for refill tasks when < threshold * fuelTakeLimit
+    fuelRefillThreshold = 1,  -- chest counts as empty for refill tasks when < threshold * fuelTakeLimit
     refuelSuccessFactor = 2,  -- refuel is successful when gained >= factor * fuel spent on the trip
     schedulerTickSeconds = 5,
-    reviewerScanDelaySeconds = 30
+    reviewerScanDelaySeconds = 30,
+    reviewerScanIntervalSeconds = 10
 }

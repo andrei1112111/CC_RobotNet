@@ -110,7 +110,7 @@ end
 
 local TABS = { "turtles", "tasks", "chests", "service", "map" }
 
-function Dashboard.new(config, state, taskCatalog, taskInstances, robotnet, chests, floppy)
+function Dashboard.new(config, state, taskCatalog, taskInstances, robotnet, chests, floppy, scheduler)
     local monitor, monitorName = peripheral.find("monitor")
     return setmetatable({
         config = config,
@@ -120,6 +120,7 @@ function Dashboard.new(config, state, taskCatalog, taskInstances, robotnet, ches
         robotnet = robotnet,
         chests = chests,
         floppy = floppy,
+        scheduler = scheduler,
         monitor = monitor,
         monitorName = monitorName,
         width = 0,
@@ -328,6 +329,16 @@ function Dashboard:drawTurtleDetail()
     end
 end
 
+-- The row where the SYSTEM section starts on the tasks tab.
+function Dashboard:systemSectionY(tasks)
+    local rowsPerPage = math.max(1, self.height - self.rowStart - 1)
+    local page = self.page.tasks or 1
+    local startIndex = (page - 1) * rowsPerPage + 1
+    local stopIndex = math.min(#tasks, startIndex + rowsPerPage - 1)
+    if #tasks == 0 then return 10 end
+    return self.rowStart + (stopIndex - startIndex) + 2
+end
+
 function Dashboard:drawTaskList()
     local tasks = self.taskInstances:getAll()
     self:writeAt(2, 4, "Assigned tasks: " .. tostring(#tasks), colors.white, colors.black, math.max(1, self.width - 25))
@@ -374,14 +385,10 @@ function Dashboard:drawTaskList()
     -- System tasks (fuel service): shown under the user tasks.
     local sysTasks = self.state.systemTasks or {}
     if #sysTasks > 0 then
-        local sysY
-        if #tasks == 0 then
-            sysY = 10
-        else
-            sysY = self.rowStart + (stopIndex - startIndex) + 2
-        end
+        local sysY = self:systemSectionY(tasks)
         if sysY < self.height - 1 then
             self:writeAt(2, sysY, "SYSTEM:", colors.gray, colors.black, self.width - 4)
+            self:drawButton(math.max(12, self.width - 11), sysY, 10, "RESET SYS", colors.black, colors.red)
             sysY = sysY + 1
             for _, sysTask in ipairs(sysTasks) do
                 if sysY >= self.height - 1 then break end
@@ -1072,6 +1079,15 @@ function Dashboard:onTouch(x, y)
         end
 
         local tasks = self.taskInstances:getAll()
+        if y == self:systemSectionY(tasks) and x >= self.width - 11 then
+            -- Manual restart of all system tasks: they are dropped and the
+            -- scheduler rebuilds them from the current chest state.
+            if self.scheduler then
+                self.scheduler:resetSystemTasks()
+            end
+            return
+        end
+
         local rowsPerPage = math.max(1, self.height - self.rowStart - 1)
         if y >= self.rowStart and y < self.rowStart + rowsPerPage then
             local index = (self.page.tasks - 1) * rowsPerPage + (y - self.rowStart) + 1

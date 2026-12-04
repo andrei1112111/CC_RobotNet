@@ -554,6 +554,23 @@ function Scheduler:notifyWaitingRefuelers(chestPosition)
     end
 end
 
+-- Manual reset: drop every system task and unassign the turtles working on
+-- them. The next rebuild recreates only what the current chest state needs.
+function Scheduler:resetSystemTasks()
+    for _, turtle in pairs(self.state.turtles or {}) do
+        if turtle.systemTaskId then
+            self.robotnet:sendCancel(turtle.computerId)
+            turtle.systemTaskId = nil
+            turtle.currentPriority = 0
+            turtle.taskState = "idle"
+            turtle.progress = nil
+        end
+    end
+    self.state.systemTasks = {}
+    print("[scheduler] system tasks reset")
+    self:rebuild()
+end
+
 function Scheduler:runLoop()
     while true do
         sleep(self.config.schedulerTickSeconds)

@@ -201,7 +201,8 @@ local function moveDown()
     return false
 end
 
--- Pick an approach cell adjacent to a block, closest to the current position.
+-- Pick an approach cell adjacent to a block: side cells at the target's own
+-- level first (the top cell only when the sides are farther away).
 local function approachCell(target)
     if type(target) ~= "table" or not position then return nil end
     local candidates = {
@@ -212,6 +213,9 @@ local function approachCell(target)
         { x = target.x, y = target.y + 1, z = target.z }
     }
     table.sort(candidates, function(a, b)
+        local pa = (a.y == target.y) and 0 or 1
+        local pb = (b.y == target.y) and 0 or 1
+        if pa ~= pb then return pa < pb end
         local da = math.abs(a.x - position.x) + math.abs(a.y - position.y) + math.abs(a.z - position.z)
         local db = math.abs(b.x - position.x) + math.abs(b.y - position.y) + math.abs(b.z - position.z)
         return da < db
@@ -307,6 +311,18 @@ local function headingText()
 end
 
 -- Face the chest adjacent to us; returns the turtle side it is on.
+-- True when the turtle stands directly next to the target block (same level
+-- or exactly above/below), never diagonally.
+local function adjacentTo(target)
+    local dx = math.abs(target.x - position.x)
+    local dy = target.y - position.y
+    local dz = math.abs(target.z - position.z)
+    if dy == 0 then
+        return (dx == 1 and dz == 0) or (dx == 0 and dz == 1)
+    end
+    return dx == 0 and dz == 0 and math.abs(dy) == 1
+end
+
 local function faceChest(target)
     local dx = target.x - position.x
     local dz = target.z - position.z
@@ -557,10 +573,7 @@ local function refuelStep()
             statusText = "Cannot reach the chest"
         end
 
-        local dx = refuel.chestPosition.x - position.x
-        local dy = refuel.chestPosition.y - position.y
-        local dz = refuel.chestPosition.z - position.z
-        if math.abs(dx) + math.abs(dz) <= 1 and dy >= -1 and dy <= 0 then
+        if adjacentTo(refuel.chestPosition) then
             refuel.arrived = true
             refuel.arrivalFuel = fuel
         end

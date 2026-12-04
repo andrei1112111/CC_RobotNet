@@ -215,6 +215,9 @@ local function approachCell(target)
         { x = target.x, y = target.y + 1, z = target.z }
     }
     table.sort(candidates, function(a, b)
+        local pa = (a.y == target.y) and 0 or 1
+        local pb = (b.y == target.y) and 0 or 1
+        if pa ~= pb then return pa < pb end
         local da = math.abs(a.x - position.x) + math.abs(a.y - position.y) + math.abs(a.z - position.z)
         local db = math.abs(b.x - position.x) + math.abs(b.y - position.y) + math.abs(b.z - position.z)
         return da < db
@@ -309,6 +312,18 @@ local function headingText()
     return "west"
 end
 
+-- True when the turtle stands directly next to the target block (same level
+-- or exactly above/below), never diagonally.
+local function adjacentTo(target)
+    local dx = math.abs(target.x - position.x)
+    local dy = target.y - position.y
+    local dz = math.abs(target.z - position.z)
+    if dy == 0 then
+        return (dx == 1 and dz == 0) or (dx == 0 and dz == 1)
+    end
+    return dx == 0 and dz == 0 and math.abs(dy) == 1
+end
+
 local function faceChest(target)
     local dx = target.x - position.x
     local dz = target.z - position.z
@@ -342,6 +357,8 @@ local function dropTo(side, count)
 end
 
 local function takeItem(item, maxCount, side)
+    local chest = peripheral.wrap(side)
+    if not chest or not chest.list then return 0 end
     local remaining = maxCount
     for _ = 1, 64 do
         if remaining <= 0 then break end
@@ -366,8 +383,27 @@ local function takeItem(item, maxCount, side)
     return maxCount - remaining
 end
 
--- Deposit up to count of the item into the container on `side`.
+-- Count an item in a wrapped inventory, or nil when it cannot be read.
+local function chestItemCount(chest, item)
+    local ok, slots = pcall(chest.list)
+    if not ok then return nil end
+    local total = 0
+    for _, entry in pairs(slots) do
+        if entry.name == item then total = total + entry.count end
+    end
+    return total
+end
+
+-- Deposit up to count of the item into the container on `side`. After each
+-- drop the turtle waits for the chest to confirm the items actually landed;
+-- without confirmation (full chest, missing container) it stops. Nothing is
+-- dropped unless a container is there.
 local function depositItem(item, count, side)
+    local chest = peripheral.wrap(side)
+    if not chest or not chest.list then
+        return 0
+    end
+
     local remaining = count
     for slot = 1, 16 do
         if remaining <= 0 then break end
@@ -375,8 +411,26 @@ local function depositItem(item, count, side)
         local detail = turtle.getItemDetail()
         if detail and detail.name == item then
             local n = math.min(detail.count, remaining)
+            local before = chestItemCount(chest, item) or 0
             dropTo(side, n)
-            remaining = remaining - n
+
+            -- Confirmation: the chest count must go up, otherwise the drop
+            -- did not land (chest full, container gone) and we stop pushing.
+            local landed = 0
+            local deadline = os.clock() + 3
+            while os.clock() < deadline do
+                local after = chestItemCount(chest, item)
+                if after == nil then break end
+                if after > before then
+                    landed = after - before
+                    break
+                end
+                sleep(0.25)
+            end
+            if landed <= 0 then
+                break
+            end
+            remaining = remaining - math.min(landed, remaining)
         end
     end
     return count - remaining
@@ -573,10 +627,7 @@ local function refuelStep()
             statusText = "Cannot reach the chest"
         end
 
-        local dx = refuel.chestPosition.x - position.x
-        local dy = refuel.chestPosition.y - position.y
-        local dz = refuel.chestPosition.z - position.z
-        if math.abs(dx) + math.abs(dz) <= 1 and dy >= -1 and dy <= 0 then
+        if adjacentTo(refuel.chestPosition) then
             refuel.arrived = true
             refuel.arrivalFuel = fuel
         end
@@ -681,10 +732,7 @@ local function jobStep()
         -- Phase 1: go to the source chest and take the items.
         local target = approachCell(move.from)
         if not target then return end
-        local dx = move.from.x - position.x
-        local dy = move.from.y - position.y
-        local dz = move.from.z - position.z
-        if math.abs(dx) + math.abs(dz) <= 1 and dy >= -1 and dy <= 0 then
+        if adjacentTo(move.from) then
             local side = faceChest(move.from)
             job.carry = side and takeItem(job.item, move.amount, side) or 0
             job.taken = job.taken + job.carry
@@ -709,10 +757,7 @@ local function jobStep()
         -- Phase 2: go to the destination chest and deposit.
         local target = approachCell(move.to)
         if not target then return end
-        local dx = move.to.x - position.x
-        local dy = move.to.y - position.y
-        local dz = move.to.z - position.z
-        if math.abs(dx) + math.abs(dz) <= 1 and dy >= -1 and dy <= 0 then
+        if adjacentTo(move.to) then
             local side = faceChest(move.to)
             local deposited = side and depositItem(job.item, job.carry, side) or 0
             job.deposited = job.deposited + deposited

@@ -49,6 +49,7 @@ local jobPhase = "idle"           -- idle | collect | deliver
 -- Chest access gate: the turtle waits for the server's CHEST_GRANT before
 -- touching a chest, parking a few blocks away so it does not block others.
 local gate = nil                  -- {chestPosition, granted, requestedAt, parked}
+local releaseChest                -- forward declaration: used by handleMessage
 
 local refuel = nil
 local nearestChest = nil
@@ -712,7 +713,7 @@ local function parkCell(target)
 end
 
 -- Give the chest lock back to the server, if we hold one.
-local function releaseChest()
+releaseChest = function()
     if gate then
         sendToServer({ type = "CHEST_ACCESS", action = "release", chestPosition = gate.chestPosition })
         gate = nil

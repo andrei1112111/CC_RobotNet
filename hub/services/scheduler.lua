@@ -407,6 +407,28 @@ function Scheduler:reconcile()
     self.chests:pruneStale(Utils.now())
     self:rebuild()
 
+    -- Release chest locks whose holder has gone silent, and grant the next
+    -- turtle in the queue.
+    local now = Utils.now()
+    for key, lock in pairs(self.state.chestLocks or {}) do
+        if lock.holder then
+            local holder = self.state.turtles and self.state.turtles[tostring(lock.holder)]
+            local reference = holder and (holder.lastMessageAt or holder.registeredAt)
+            if not holder or not reference or now - reference > 60 then
+                lock.holder = nil
+                while #lock.queue > 0 do
+                    local nextId = table.remove(lock.queue, 1)
+                    local nextTurtle = self.state.turtles and self.state.turtles[tostring(nextId)]
+                    if nextTurtle then
+                        lock.holder = nextId
+                        self.robotnet:sendChestGrant(nextTurtle.computerId, lock.position)
+                        break
+                    end
+                end
+            end
+        end
+    end
+
     -- Self-healing: a turtle whose role does not match its assigned task
     -- (the first REFORMAT may have been lost) gets the command again.
     local now = Utils.now()
@@ -590,6 +612,58 @@ function Scheduler:notifyWaitingRefuelers(chestPosition)
             self.robotnet:sendRetryRefuel(turtle.computerId, chest.position, allow, chest.id)
             turtle.waitingAtChestId = nil
         end
+    end
+end
+
+-- Chest access queue: one turtle at a time per chest. Others wait and are
+-- granted access in order when the holder releases.
+function Scheduler:handleChestAccess(turtle, message)
+    local position = message.chestPosition
+    if type(position) ~= "table" then return end
+    local key = self.chests.positionKey(position)
+    if not key then return end
+
+    local locks = self.state.chestLocks or {}
+    local lock = locks[key]
+    if not lock then
+        lock = { holder = nil, queue = {}, position = position }
+        locks[key] = lock
+        self.state.chestLocks = locks
+    end
+
+    local function grantNext()
+        while #lock.queue > 0 do
+            local nextId = table.remove(lock.queue, 1)
+            local nextTurtle = self.state.turtles and self.state.turtles[tostring(nextId)]
+            if nextTurtle then
+                lock.holder = nextId
+                self.robotnet:sendChestGrant(nextTurtle.computerId, position)
+                return
+            end
+        end
+    end
+
+    if message.action == "release" then
+        if lock.holder == turtle.computerId then
+            lock.holder = nil
+            grantNext()
+        end
+        return
+    end
+
+    -- request
+    if lock.holder == nil or lock.holder == turtle.computerId then
+        lock.holder = turtle.computerId
+        self.robotnet:sendChestGrant(turtle.computerId, position)
+    else
+        local queued = false
+        for _, id in ipairs(lock.queue) do
+            if id == turtle.computerId then queued = true break end
+        end
+        if not queued then
+            lock.queue[#lock.queue + 1] = turtle.computerId
+        end
+        self.robotnet:sendChestWait(turtle.computerId, position)
     end
 end
 

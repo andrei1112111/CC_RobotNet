@@ -167,6 +167,11 @@ function CC_RobotNet:handleMessage(computerId, message)
         return
     end
 
+    if messageType == "CHEST_ACCESS" then
+        if self.scheduler then self.scheduler:handleChestAccess(turtle, message) end
+        return
+    end
+
     if messageType == "SUPPLY_RESULT" then
         if self.scheduler then self.scheduler:handleSupplyResult(turtle, message) end
         return
@@ -344,6 +349,20 @@ end
 function CC_RobotNet:sendCancel(computerId)
     rednet.send(computerId, {
         type = "CANCEL_TASK"
+    }, self.config.protocol)
+end
+
+function CC_RobotNet:sendChestGrant(computerId, chestPosition)
+    rednet.send(computerId, {
+        type = "CHEST_GRANT",
+        chestPosition = chestPosition
+    }, self.config.protocol)
+end
+
+function CC_RobotNet:sendChestWait(computerId, chestPosition)
+    rednet.send(computerId, {
+        type = "CHEST_WAIT",
+        chestPosition = chestPosition
     }, self.config.protocol)
 end
 

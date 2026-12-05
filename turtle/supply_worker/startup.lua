@@ -46,6 +46,10 @@ local stuckCounter = 0
 local job = nil
 local jobPhase = "idle"           -- idle | collect | deliver
 
+-- Chest access gate: the turtle waits for the server's CHEST_GRANT before
+-- touching a chest, parking a few blocks away so it does not block others.
+local gate = nil                  -- {chestPosition, granted, requestedAt, parked}
+
 local refuel = nil
 local nearestChest = nil
 local waitTarget = nil
@@ -505,7 +509,19 @@ local function handleMessage(sender, message)
             resetNavigation()
             print("[job] supply " .. job.item .. " (" .. #data.moves .. " moves)")
         end
+    elseif message.type == "CHEST_GRANT" then
+        if gate and type(message.chestPosition) == "table" then
+            local g, p = gate.chestPosition, message.chestPosition
+            if g.x == p.x and g.y == p.y and g.z == p.z then
+                gate.granted = true
+                resetNavigation()
+                print("[chest] access granted")
+            end
+        end
+    elseif message.type == "CHEST_WAIT" then
+        statusText = "Waiting for chest access"
     elseif message.type == "CANCEL_TASK" then
+        releaseChest()
         job = nil
         jobPhase = "idle"
         taskState = "idle"
@@ -514,6 +530,7 @@ local function handleMessage(sender, message)
         print("[job] Cancelled")
     elseif message.type == "REFORMAT" and type(message.role) == "string" and message.role ~= role then
         print("[reformat] to " .. message.role)
+        releaseChest()
         job = nil
         jobPhase = "idle"
         taskState = "idle"
@@ -676,8 +693,35 @@ end
 -- Supply job state machine
 -- ---------------------------------------------------------------------------
 
+-- A cell a few blocks away from the chest, where a waiting turtle parks so
+-- it does not block the chest.
+local function parkCell(target)
+    if not position then return nil end
+    local candidates = {
+        { x = target.x + 3, y = target.y, z = target.z },
+        { x = target.x - 3, y = target.y, z = target.z },
+        { x = target.x, y = target.y, z = target.z + 3 },
+        { x = target.x, y = target.y, z = target.z - 3 }
+    }
+    table.sort(candidates, function(a, b)
+        local da = math.abs(a.x - position.x) + math.abs(a.y - position.y) + math.abs(a.z - position.z)
+        local db = math.abs(b.x - position.x) + math.abs(b.y - position.y) + math.abs(b.z - position.z)
+        return da < db
+    end)
+    return candidates[1]
+end
+
+-- Give the chest lock back to the server, if we hold one.
+local function releaseChest()
+    if gate then
+        sendToServer({ type = "CHEST_ACCESS", action = "release", chestPosition = gate.chestPosition })
+        gate = nil
+    end
+end
+
 -- Abort the whole job and tell the hub it failed.
 local function abortJob(reason)
+    releaseChest()
     sendToServer({
         type = "SUPPLY_RESULT",
         taskId = job.taskId,
@@ -696,6 +740,54 @@ local function abortJob(reason)
     print("[job] Failed: " .. reason)
 end
 
+-- Request the chest lock and park away until granted. Returns true while
+-- the turtle is still waiting.
+local function waitForChest(chestPosition)
+    if not gate then
+        gate = { chestPosition = chestPosition, granted = false, requestedAt = 0, parked = false }
+    end
+    if os.clock() - gate.requestedAt > 5 then
+        gate.requestedAt = os.clock()
+        sendToServer({ type = "CHEST_ACCESS", action = "request", chestPosition = chestPosition })
+    end
+    local park = parkCell(chestPosition)
+    if park and not gate.parked then
+        if not stepToward(park) then
+            stuckCounter = stuckCounter + 1
+        else
+            stuckCounter = 0
+        end
+        if position.x == park.x and position.y == park.y and position.z == park.z then
+            gate.parked = true
+            resetNavigation()
+        end
+        if stuckCounter > 60 or detectLoop() then
+            abortJob(stuckCounter > 60 and "Stuck" or "Looped")
+        end
+    end
+    return true
+end
+
+-- After being granted: leave the park spot and walk back to the chest.
+-- Returns true while the turtle is still on its way.
+local function returnToChest(chestPosition)
+    local approach = approachCell(chestPosition)
+    if approach and not (position.x == approach.x and position.y == approach.y and position.z == approach.z) then
+        if not stepToward(approach) then
+            stuckCounter = stuckCounter + 1
+        else
+            stuckCounter = 0
+        end
+        if stuckCounter > 60 or detectLoop() then
+            abortJob(stuckCounter > 60 and "Stuck" or "Looped")
+        end
+        return true
+    end
+    gate.parked = false
+    resetNavigation()
+    return false
+end
+
 local function jobStep()
     if not job then
         jobPhase = "idle"
@@ -711,6 +803,7 @@ local function jobStep()
     if jobPhase == "collect" then
         if not move then
             -- Everything is done: report the result.
+            releaseChest()
             sendToServer({
                 type = "SUPPLY_RESULT",
                 taskId = job.taskId,
@@ -729,14 +822,34 @@ local function jobStep()
             return
         end
 
-        -- Phase 1: go to the source chest and take the items.
         local target = approachCell(move.from)
         if not target then return end
+
+        -- Waiting for the chest lock: keep the request alive, park away.
+        if gate and gate.chestPosition == move.from and not gate.granted then
+            waitForChest(move.from)
+            return
+        end
+
+        -- Granted: walk back from the park spot to the chest.
+        if gate and gate.chestPosition == move.from and gate.parked then
+            if returnToChest(move.from) then return end
+        end
+
         if adjacentTo(move.from) then
+            if not gate then
+                gate = { chestPosition = move.from, granted = false, requestedAt = 0, parked = false }
+                sendToServer({ type = "CHEST_ACCESS", action = "request", chestPosition = move.from })
+                return
+            end
+            if not gate.granted then
+                return
+            end
             local side = faceChest(move.from)
             job.carry = side and takeItem(job.item, move.amount, side) or 0
             job.taken = job.taken + job.carry
             job.lastFrom = move.from
+            releaseChest()
             jobPhase = "deliver"
             stuckCounter = 0
             resetNavigation()
@@ -757,12 +870,33 @@ local function jobStep()
         -- Phase 2: go to the destination chest and deposit.
         local target = approachCell(move.to)
         if not target then return end
+
+        -- Waiting for the chest lock: keep the request alive, park away.
+        if gate and gate.chestPosition == move.to and not gate.granted then
+            waitForChest(move.to)
+            return
+        end
+
+        -- Granted: walk back from the park spot to the chest.
+        if gate and gate.chestPosition == move.to and gate.parked then
+            if returnToChest(move.to) then return end
+        end
+
         if adjacentTo(move.to) then
+            if not gate then
+                gate = { chestPosition = move.to, granted = false, requestedAt = 0, parked = false }
+                sendToServer({ type = "CHEST_ACCESS", action = "request", chestPosition = move.to })
+                return
+            end
+            if not gate.granted then
+                return
+            end
             local side = faceChest(move.to)
             local deposited = side and depositItem(job.item, job.carry, side) or 0
             job.deposited = job.deposited + deposited
             job.lastTo = move.to
             job.carry = 0
+            releaseChest()
             job.moveIndex = job.moveIndex + 1
             jobPhase = "collect"
             stuckCounter = 0
